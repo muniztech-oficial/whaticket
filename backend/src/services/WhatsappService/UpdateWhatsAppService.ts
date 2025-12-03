@@ -17,6 +17,16 @@ interface WhatsappData {
   ratingMessage?: string;
   queueIds?: number[];
   token?: string;
+  //sendIdQueue?: number;
+  //timeSendQueue?: number;
+  transferQueueId?: number; 
+  timeToTransfer?: number;    
+  promptId?: number;
+  maxUseBotQueues?: number;
+  timeUseBotQueues?: number;
+  expiresTicket?: number;
+  expiresInactiveMessage?: string;
+
 }
 
 interface Request {
@@ -50,8 +60,17 @@ const UpdateWhatsAppService = async ({
     complationMessage,
     outOfHoursMessage,
     ratingMessage,
-    queueIds = [],
-    token
+    queueIds,
+    token,
+    //timeSendQueue,
+    //sendIdQueue = null,
+    transferQueueId,	
+	timeToTransfer,	
+    promptId,
+    maxUseBotQueues,
+    timeUseBotQueues,
+    expiresTicket,
+    expiresInactiveMessage
   } = whatsappData;
 
   try {
@@ -91,7 +110,16 @@ const UpdateWhatsAppService = async ({
     ratingMessage,
     isDefault,
     companyId,
-    token
+    token,
+    //timeSendQueue,
+    //sendIdQueue,
+    transferQueueId,	
+	timeToTransfer,	
+    promptId,
+    maxUseBotQueues,
+    timeUseBotQueues,
+    expiresTicket,
+    expiresInactiveMessage
   });
 
   await AssociateWhatsappQueue(whatsapp, queueIds);

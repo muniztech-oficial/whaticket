@@ -1,6 +1,6 @@
 import React, { useState, useContext, useEffect } from "react";
 import clsx from "clsx";
-
+import moment from "moment";
 import {
   makeStyles,
   Drawer,
@@ -19,21 +19,26 @@ import {
 import MenuIcon from "@material-ui/icons/Menu";
 import ChevronLeftIcon from "@material-ui/icons/ChevronLeft";
 import AccountCircle from "@material-ui/icons/AccountCircle";
+import LanguageIcon from "@material-ui/icons/Language";
 
 import MainListItems from "./MainListItems";
 import NotificationsPopOver from "../components/NotificationsPopOver";
+import NotificationsVolume from "../components/NotificationsVolume";
 import UserModal from "../components/UserModal";
 import { AuthContext } from "../context/Auth/AuthContext";
+import UserLanguageSelector from "../components/UserLanguageSelector";
 import BackdropLoading from "../components/BackdropLoading";
 import { i18n } from "../translate/i18n";
 import toastError from "../errors/toastError";
 import AnnouncementsPopover from "../components/AnnouncementsPopover";
-
-import logo from "../assets/logo.png";
-import { socketConnection } from "../services/socket";
+import { SocketContext } from "../context/Socket/SocketContext";
 import ChatPopover from "../pages/Chat/ChatPopover";
+import { useDate } from "../hooks/useDate";
+import ColorModeContext from "../layout/themeContext";
+import Brightness4Icon from '@material-ui/icons/Brightness4';
+import Brightness7Icon from '@material-ui/icons/Brightness7';
 
-const drawerWidth = 300;
+const drawerWidth = 310;
 
 const useStyles = makeStyles((theme) => ({
   root: {
@@ -42,10 +47,22 @@ const useStyles = makeStyles((theme) => ({
     [theme.breakpoints.down("sm")]: {
       height: "calc(100vh - 56px)",
     },
+    backgroundColor: theme.palette.fancyBackground,
+    '& .MuiButton-outlinedPrimary': {
+      color: theme.mode === 'light' ? '#FFF' : '#FFF',
+      backgroundColor: theme.mode === 'light' ? '#2DDD7F' : '#1c1c1c',
+    },
+    '& .MuiTab-textColorPrimary.Mui-selected': {
+      color: theme.mode === 'light' ? '#2DDD7F' : '#FFF',
+    }
   },
-
+  avatar: {
+    width: "100%",
+  },
   toolbar: {
-    paddingRight: 24, // keep right padding when drawer closed
+    paddingRight: 24,
+    color: theme.palette.dark.main,
+    background: theme.palette.barraSuperior,
   },
   toolbarIcon: {
     display: "flex",
@@ -53,6 +70,9 @@ const useStyles = makeStyles((theme) => ({
     justifyContent: "space-between",
     padding: "0 8px",
     minHeight: "48px",
+    [theme.breakpoints.down("sm")]: {
+      height: "48px"
+    }
   },
   appBar: {
     zIndex: theme.zIndex.drawer + 1,
@@ -68,6 +88,9 @@ const useStyles = makeStyles((theme) => ({
       easing: theme.transitions.easing.sharp,
       duration: theme.transitions.duration.enteringScreen,
     }),
+    [theme.breakpoints.down("sm")]: {
+      display: "none"
+    }
   },
   menuButton: {
     marginRight: 36,
@@ -78,6 +101,7 @@ const useStyles = makeStyles((theme) => ({
   title: {
     flexGrow: 1,
     fontSize: 14,
+    color: "white",
   },
   drawerPaper: {
     position: "relative",
@@ -87,6 +111,10 @@ const useStyles = makeStyles((theme) => ({
       easing: theme.transitions.easing.sharp,
       duration: theme.transitions.duration.enteringScreen,
     }),
+    [theme.breakpoints.down("sm")]: {
+      width: "100%"
+    },
+    ...theme.scrollbarStylesSoft
   },
   drawerPaperClose: {
     overflowX: "hidden",
@@ -98,6 +126,9 @@ const useStyles = makeStyles((theme) => ({
     [theme.breakpoints.up("sm")]: {
       width: theme.spacing(9),
     },
+    [theme.breakpoints.down("sm")]: {
+      width: "100%"
+    }
   },
   appBarSpacer: {
     minHeight: "48px",
@@ -105,7 +136,6 @@ const useStyles = makeStyles((theme) => ({
   content: {
     flex: 1,
     overflow: "auto",
-    ...theme.scrollbarStyles,
   },
   container: {
     paddingTop: theme.spacing(4),
@@ -115,13 +145,22 @@ const useStyles = makeStyles((theme) => ({
     padding: theme.spacing(2),
     display: "flex",
     overflow: "auto",
-    flexDirection: "column",
+    flexDirection: "column"
   },
   containerWithScroll: {
     flex: 1,
     padding: theme.spacing(1),
     overflowY: "scroll",
     ...theme.scrollbarStyles,
+  },
+  flagIcon: {
+    width: 24,
+    height: 16,
+    marginRight: 8,
+  },
+  languageMenuItem: {
+    display: 'flex',
+    alignItems: 'center',
   },
 }));
 
@@ -134,18 +173,44 @@ const LoggedInLayout = ({ children }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerVariant, setDrawerVariant] = useState("permanent");
   const { user } = useContext(AuthContext);
+  const companyId = user?.companyId;
 
   const theme = useTheme();
+  const { colorMode } = useContext(ColorModeContext);
   const greaterThenSm = useMediaQuery(theme.breakpoints.up("sm"));
 
+  // Default logos based on theme
+  const defaultLogoLight = `${process.env.REACT_APP_BACKEND_URL}/public/logotipos/interno.png`;
+  const defaultLogoDark = `${process.env.REACT_APP_BACKEND_URL}/public/logotipos/logo_w.png`;
+
+  // Potential custom logo base URL (will try .png, .jpg, .svg)
+  const customLogoBaseUrl = companyId ? `${process.env.REACT_APP_BACKEND_URL}/public/company${companyId}/logotipos/logo` : null;
+
+  // State for the final logo URL to display
+  const [finalLogoUrl, setFinalLogoUrl] = useState('');
+
+  const [volume, setVolume] = useState(localStorage.getItem("volume") || 1);
+  const { dateToClient } = useDate();
+
+  const socketManager = useContext(SocketContext);
+
+  // Determine the correct logo URL to attempt loading initially and on theme/company change
   useEffect(() => {
-    if (document.body.offsetWidth > 600) {
+    const themeDefaultLogo = theme.palette.type === 'light' ? defaultLogoLight : defaultLogoDark;
+    // Prioritize custom logo if companyId exists, try .png first
+    const potentialCustomUrl = customLogoBaseUrl ? `${customLogoBaseUrl}.png` : themeDefaultLogo;
+    setFinalLogoUrl(potentialCustomUrl); // Set the initial URL to try
+
+  }, [theme.palette.type, companyId, customLogoBaseUrl, defaultLogoLight, defaultLogoDark]);
+
+  useEffect(() => {
+    if (document.body.offsetWidth > 1200) {
       setDrawerOpen(true);
     }
   }, []);
 
   useEffect(() => {
-    if (document.body.offsetWidth < 600) {
+    if (document.body.offsetWidth < 1000) {
       setDrawerVariant("temporary");
     } else {
       setDrawerVariant("permanent");
@@ -153,12 +218,12 @@ const LoggedInLayout = ({ children }) => {
   }, [drawerOpen]);
 
   useEffect(() => {
-    const companyId = localStorage.getItem("companyId");
+    const storedCompanyId = localStorage.getItem("companyId");
     const userId = localStorage.getItem("userId");
 
-    const socket = socketConnection({ companyId });
+    const socket = socketManager.getSocket(storedCompanyId);
 
-    socket.on(`company-${companyId}-auth`, (data) => {
+    socket.on(`company-${storedCompanyId}-auth`, (data) => {
       if (data.user.id === +userId) {
         toastError("Sua conta foi acessada em outro computador.");
         setTimeout(() => {
@@ -177,8 +242,7 @@ const LoggedInLayout = ({ children }) => {
       socket.disconnect();
       clearInterval(interval);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [socketManager]);
 
   const handleMenu = (event) => {
     setAnchorEl(event.currentTarget);
@@ -206,6 +270,50 @@ const LoggedInLayout = ({ children }) => {
     }
   };
 
+  const handleMenuItemClick = () => {
+    const { innerWidth: width } = window;
+    if (width <= 600) {
+      setDrawerOpen(false);
+    }
+  };
+
+  const toggleColorMode = () => {
+    colorMode.toggleColorMode();
+    // Logo update is handled by useEffect watching theme.palette.type
+  };
+
+  // Fallback logic for image loading errors
+  const handleLogoError = (event) => {
+    const currentSrc = event.target.src.split('?')[0]; // Get URL without cache buster
+    const themeDefaultLogo = theme.palette.type === 'light' ? defaultLogoLight : defaultLogoDark;
+
+    // If the current source is already the default, stop to prevent loops
+    if (currentSrc === themeDefaultLogo) {
+        console.error("Default logo also failed to load:", currentSrc);
+        return;
+    }
+
+    // If trying custom .png failed, try custom .jpg
+    if (customLogoBaseUrl && currentSrc === `${customLogoBaseUrl}.png`) {
+        console.log("Custom logo.png failed, trying logo.jpg");
+        setFinalLogoUrl(`${customLogoBaseUrl}.jpg`);
+        return; // Try loading jpg
+    }
+
+    // If trying custom .jpg failed, try custom .svg
+    if (customLogoBaseUrl && currentSrc === `${customLogoBaseUrl}.jpg`) {
+        console.log("Custom logo.jpg failed, trying logo.svg");
+        setFinalLogoUrl(`${customLogoBaseUrl}.svg`);
+        return; // Try loading svg
+    }
+
+    // If trying custom .svg failed (or if no custom base URL, or if any other error occurred), fall back to the theme default logo
+    if (currentSrc !== themeDefaultLogo) {
+        console.log("Custom logo failed or not found, falling back to default:", themeDefaultLogo);
+        setFinalLogoUrl(themeDefaultLogo);
+    }
+  };
+
   if (loading) {
     return <BackdropLoading />;
   }
@@ -224,14 +332,23 @@ const LoggedInLayout = ({ children }) => {
         open={drawerOpen}
       >
         <div className={classes.toolbarIcon}>
-          <img src={logo} style={{ margin: "0 auto", height: '100%', width: '100%',alignSelf: 'center' }} alt="logo" />
+          {/* Logo Display with Fallback */}
+          {finalLogoUrl && (
+            <img
+              key={finalLogoUrl} // Add key to force re-render on URL change
+              src={`${finalLogoUrl}?r=${Math.random()}`} // Use state variable
+              style={{ margin: "0 auto", width: "50%" }}
+              alt={`${process.env.REACT_APP_NAME_SYSTEM} Logo`}
+              onError={handleLogoError} // Add onError handler
+            />
+          )}
           <IconButton onClick={() => setDrawerOpen(!drawerOpen)}>
             <ChevronLeftIcon />
           </IconButton>
         </div>
         <Divider />
         <List className={classes.containerWithScroll}>
-          <MainListItems drawerClose={drawerClose} />
+          <MainListItems drawerClose={drawerClose} collapsed={!drawerOpen} />
         </List>
         <Divider />
       </Drawer>
@@ -258,22 +375,33 @@ const LoggedInLayout = ({ children }) => {
           >
             <MenuIcon />
           </IconButton>
+
           <Typography
-            component="h1"
+            component="h2"
             variant="h6"
             color="inherit"
             noWrap
             className={classes.title}
           >
-            {greaterThenSm ? (
+            {greaterThenSm && user?.profile === "admin" && user?.company?.dueDate ? (
               <>
-                Olá <b>{user.name}</b>, Seja bem-vindo.
+                Olá <b>{user.name}</b>, Bem vindo a <b>{user?.company?.name}</b>! (Ativo até {dateToClient(user?.company?.dueDate)})
               </>
             ) : (
-              user.name
+              <>
+                Olá  <b>{user.name}</b>, Bem vindo a <b>{user?.company?.name}</b>!
+              </>
             )}
           </Typography>
-          {user.id && <NotificationsPopOver />}
+
+          <UserLanguageSelector iconOnly={true} />
+
+          <NotificationsVolume
+            setVolume={setVolume}
+            volume={volume}
+          />
+
+          {user.id && <NotificationsPopOver volume={volume} />}
 
           <AnnouncementsPopover />
 
@@ -286,7 +414,7 @@ const LoggedInLayout = ({ children }) => {
               aria-haspopup="true"
               onClick={handleMenu}
               variant="contained"
-
+              style={{ color: "white" }}
             >
               <AccountCircle />
             </IconButton>
@@ -308,8 +436,19 @@ const LoggedInLayout = ({ children }) => {
               <MenuItem onClick={handleOpenUserModal}>
                 {i18n.t("mainDrawer.appBar.user.profile")}
               </MenuItem>
-              <MenuItem onClick={handleClickLogout}>
+              <MenuItem onClick={handleClickLogout}> {/* Adicionado onClick para Logout */}
                 {i18n.t("mainDrawer.appBar.user.logout")}
+              </MenuItem>
+              <MenuItem onClick={toggleColorMode}>
+                {theme.palette.type === 'dark' ? (
+                  <>
+                    <Brightness7Icon style={{ marginRight: 8 }} /> Modo Claro
+                  </>
+                ) : (
+                  <>
+                    <Brightness4Icon style={{ marginRight: 8 }} /> Modo Escuro
+                  </>
+                )}
               </MenuItem>
             </Menu>
           </div>
@@ -317,7 +456,6 @@ const LoggedInLayout = ({ children }) => {
       </AppBar>
       <main className={classes.content}>
         <div className={classes.appBarSpacer} />
-
         {children ? children : null}
       </main>
     </div>

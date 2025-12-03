@@ -4,13 +4,13 @@ import "emoji-mart/css/emoji-mart.css";
 import { Picker } from "emoji-mart";
 import MicRecorder from "mic-recorder-to-mp3";
 import clsx from "clsx";
-
-import { makeStyles } from "@material-ui/core/styles";
+import { isNil } from "lodash";
+import { Reply, ChevronLeft, ChevronRight, Message, TrendingUp } from "@material-ui/icons";
+import { makeStyles, useTheme } from "@material-ui/core/styles";
 import Paper from "@material-ui/core/Paper";
 import InputBase from "@material-ui/core/InputBase";
 import CircularProgress from "@material-ui/core/CircularProgress";
-import { green } from "@material-ui/core/colors";
-import AttachFileIcon from "@material-ui/icons/AttachFile";
+import { green, grey, blue, pink, purple, orange } from "@material-ui/core/colors";
 import IconButton from "@material-ui/core/IconButton";
 import MoodIcon from "@material-ui/icons/Mood";
 import SendIcon from "@material-ui/icons/Send";
@@ -20,78 +20,102 @@ import MicIcon from "@material-ui/icons/Mic";
 import CheckCircleOutlineIcon from "@material-ui/icons/CheckCircleOutline";
 import HighlightOffIcon from "@material-ui/icons/HighlightOff";
 import { FormControlLabel, Switch } from "@material-ui/core";
-import Autocomplete from "@material-ui/lab/Autocomplete";
 import { isString, isEmpty, isObject, has } from "lodash";
+import AddIcon from "@material-ui/icons/Add";
+import ImageIcon from "@material-ui/icons/Image";
+import DescriptionIcon from "@material-ui/icons/Description";
+import VideocamIcon from "@material-ui/icons/Videocam";
+import LocationOnIcon from "@material-ui/icons/LocationOn";
+import MenuItem from "@material-ui/core/MenuItem";
+import ListItemIcon from "@material-ui/core/ListItemIcon";
+import ListItemText from "@material-ui/core/ListItemText";
+import Button from "@material-ui/core/Button";
+import Box from "@material-ui/core/Box";
+import Typography from "@material-ui/core/Typography";
 
 import { i18n } from "../../translate/i18n";
 import api from "../../services/api";
+import axios from "axios";
+
 import RecordingTimer from "./RecordingTimer";
 import { ReplyMessageContext } from "../../context/ReplyingMessage/ReplyingMessageContext";
+import { ForwardMessageContext } from "../../context/ForwarMessage/ForwardMessageContext";
 import { AuthContext } from "../../context/Auth/AuthContext";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import toastError from "../../errors/toastError";
 
+import Compressor from 'compressorjs';
+import LinearWithValueLabel from "./ProgressBarCustom";
 import useQuickMessages from "../../hooks/useQuickMessages";
+import MediaPreview from "../MediaPreview";
 
 const Mp3Recorder = new MicRecorder({ bitRate: 128 });
 
 const useStyles = makeStyles((theme) => ({
   mainWrapper: {
-    background: "#eee",
+    backgroundColor: theme.palette.bordabox,
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
     borderTop: "1px solid rgba(0, 0, 0, 0.12)",
   },
-
   newMessageBox: {
-    background: "#eee",
+    backgroundColor: theme.palette.newmessagebox,
     width: "100%",
     display: "flex",
     padding: "7px",
     alignItems: "center",
+    position: "relative",
   },
-
   messageInputWrapper: {
     padding: 6,
     marginRight: 7,
-    background: "#fff",
+    backgroundColor: theme.palette.inputdigita,
     display: "flex",
     borderRadius: 20,
     flex: 1,
+    position: "relative",
   },
-
   messageInput: {
     paddingLeft: 10,
     flex: 1,
     border: "none",
   },
-
   sendMessageIcons: {
     color: "grey",
   },
-
+  ForwardMessageIcons: {
+    color: grey[700],
+    transform: 'scaleX(-1)'
+  },
   uploadInput: {
     display: "none",
   },
-
   viewMediaInputWrapper: {
     display: "flex",
     padding: "10px 13px",
     position: "relative",
     justifyContent: "space-between",
     alignItems: "center",
-    backgroundColor: "#eee",
+    backgroundColor: theme.palette.inputdigita,
     borderTop: "1px solid rgba(0, 0, 0, 0.12)",
   },
-
   emojiBox: {
     position: "absolute",
     bottom: 63,
     width: 40,
     borderTop: "1px solid #e8e8e8",
   },
-
+  attachmentMenu: {
+    position: "absolute",
+    bottom: "100%",
+    left: 0,
+    width: "200px",
+    backgroundColor: theme.palette.background.paper,
+    borderRadius: "8px",
+    boxShadow: "0 2px 5px rgba(0,0,0,0.2)",
+    zIndex: 1000,
+  },
   circleLoading: {
     color: green[500],
     opacity: "70%",
@@ -100,26 +124,21 @@ const useStyles = makeStyles((theme) => ({
     left: "50%",
     marginLeft: -12,
   },
-
   audioLoading: {
     color: green[500],
     opacity: "70%",
   },
-
   recorderWrapper: {
     display: "flex",
     alignItems: "center",
     alignContent: "middle",
   },
-
   cancelAudioIcon: {
     color: "red",
   },
-
   sendAudioIcon: {
     color: "green",
   },
-
   replyginMsgWrapper: {
     display: "flex",
     width: "100%",
@@ -129,7 +148,6 @@ const useStyles = makeStyles((theme) => ({
     paddingLeft: 73,
     paddingRight: 7,
   },
-
   replyginMsgContainer: {
     flex: 1,
     marginRight: 5,
@@ -139,7 +157,6 @@ const useStyles = makeStyles((theme) => ({
     display: "flex",
     position: "relative",
   },
-
   replyginMsgBody: {
     padding: 10,
     height: "auto",
@@ -147,23 +164,111 @@ const useStyles = makeStyles((theme) => ({
     whiteSpace: "pre-wrap",
     overflow: "hidden",
   },
-
   replyginContactMsgSideColor: {
     flex: "none",
     width: "4px",
     backgroundColor: "#35cd96",
   },
-
   replyginSelfMsgSideColor: {
     flex: "none",
     width: "4px",
     backgroundColor: "#6bcbef",
   },
-
   messageContactName: {
     display: "flex",
     color: "#6bcbef",
     fontWeight: 500,
+  },
+  quickMessagesWrapper: {
+    position: 'relative',
+    width: '100%',
+  },
+  quickMessagesContainer: {
+    display: 'flex',
+    overflowX: 'auto',
+    scrollBehavior: 'smooth',
+    padding: '5px 30px',
+    gap: '8px',
+    position: 'relative',
+    scrollbarWidth: 'none',
+    '&::-webkit-scrollbar': {
+      display: 'none',
+    },
+    '-ms-overflow-style': 'none',
+  },
+  quickMessageButton: {
+    flex: '0 0 auto',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '6px',
+    borderRadius: '8px',
+    padding: '8px 12px',
+    fontSize: '0.75rem',
+    backgroundColor: theme.palette.quicktags.main, 
+    color: '#fff',
+    fontWeight: 500,
+    textTransform: 'none',
+    border: 'none',
+    '& .start-icon': {
+      marginRight: '6px',
+      fontSize: '14px',
+    },
+    '& .end-icon': {
+      marginLeft: '6px',
+      fontSize: '14px',
+    },
+  },
+  navButton: {
+    position: 'absolute',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    zIndex: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.8)',
+    padding: '4px',
+    '&.left': {
+      left: '5px',
+    },
+    '&.right': {
+      right: '5px',
+    },
+  },
+  imageIcon: {
+    color: blue[500],
+  },
+  documentIcon: {
+    color: orange[500],
+  },
+  videoIcon: {
+    color: pink[500],
+  },
+  locationIcon: {
+    color: purple[500],
+  },
+  audioIcon: {
+    color: green[500],
+  },
+  // Drag and drop styles
+  dragOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(102, 126, 234, 0.1)',
+    border: '2px dashed #667eea',
+    borderRadius: '20px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1000,
+    pointerEvents: 'none',
+  },
+  dragOverlayText: {
+    color: '#667eea',
+    fontSize: '16px',
+    fontWeight: 600,
+    textAlign: 'center',
   },
 }));
 
@@ -220,27 +325,152 @@ const SignSwitch = (props) => {
 };
 
 const FileInput = (props) => {
-  const { handleChangeMedias, disableOption } = props;
+  const { handleChangeMedias, disableOption, setMedias } = props;
   const classes = useStyles();
+  const [showOptions, setShowOptions] = useState(false);
+  const fileInputRef = useRef(null);
+  const audioInputRef = useRef(null);
+  const videoInputRef = useRef(null);
+  const documentInputRef = useRef(null);
+
+  const handleOpenOptions = () => {
+    setShowOptions(!showOptions);
+  };
+
+  const handleOptionClick = (type) => {
+    setShowOptions(false);
+    switch(type) {
+      case 'image':
+        fileInputRef.current.click();
+        break;
+      case 'audio':
+        audioInputRef.current.click();
+        break;
+      case 'video':
+        videoInputRef.current.click();
+        break;
+      case 'document':
+        documentInputRef.current.click();
+        break;
+      case 'location':
+        handleShareLocation();
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleShareLocation = () => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition((position) => {
+        const locationUrl = `https://maps.google.com/?q=${position.coords.latitude},${position.coords.longitude}`;
+        props.setInputMessage(prev => `${prev}\nMinha localização: ${locationUrl}`);
+      }, (error) => {
+        toastError("Erro ao obter localização: " + error.message);
+      });
+    } else {
+      toastError("Geolocalização não suportada pelo navegador");
+    }
+  };
+
   return (
     <>
-      <input
-        multiple
-        type="file"
-        id="upload-button"
-        disabled={disableOption()}
-        className={classes.uploadInput}
-        onChange={handleChangeMedias}
-      />
-      <label htmlFor="upload-button">
+      <div style={{ position: 'relative' }}>
         <IconButton
           aria-label="upload"
           component="span"
           disabled={disableOption()}
+          onClick={handleOpenOptions}
         >
-          <AttachFileIcon className={classes.sendMessageIcons} />
+          <AddIcon className={classes.sendMessageIcons} />
         </IconButton>
-      </label>
+        
+        {showOptions && (
+          <Paper elevation={3} className={classes.attachmentMenu}>
+            <MenuItem onClick={() => handleOptionClick('image')}>
+              <ListItemIcon>
+                <ImageIcon fontSize="small" className={classes.imageIcon} />
+              </ListItemIcon>
+              <ListItemText primary="Imagem" />
+            </MenuItem>
+            <MenuItem onClick={() => handleOptionClick('document')}>
+              <ListItemIcon>
+                <DescriptionIcon fontSize="small" className={classes.documentIcon} />
+              </ListItemIcon>
+              <ListItemText primary="Documento" />
+            </MenuItem>
+            <MenuItem onClick={() => handleOptionClick('video')}>
+              <ListItemIcon>
+                <VideocamIcon fontSize="small" className={classes.videoIcon} />
+              </ListItemIcon>
+              <ListItemText primary="Vídeo" />
+            </MenuItem>
+            <MenuItem onClick={() => handleOptionClick('location')}>
+              <ListItemIcon>
+                <LocationOnIcon fontSize="small" className={classes.locationIcon} />
+              </ListItemIcon>
+              <ListItemText primary="Localização" />
+            </MenuItem>
+            <MenuItem onClick={() => handleOptionClick('audio')}>
+              <ListItemIcon>
+                <MicIcon fontSize="small" className={classes.audioIcon} />
+              </ListItemIcon>
+              <ListItemText primary="Áudio" />
+            </MenuItem>
+          </Paper>
+        )}
+      </div>
+
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files) {
+            handleChangeMedias(Array.from(e.target.files));
+            e.target.value = ''; // Limpa o input para permitir selecionar o mesmo arquivo novamente
+          }
+        }}
+      />
+      <input
+        type="file"
+        ref={audioInputRef}
+        accept="audio/*"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files) {
+            handleChangeMedias(Array.from(e.target.files));
+            e.target.value = ''; // Limpa o input para permitir selecionar o mesmo arquivo novamente
+          }
+        }}
+      />
+      <input
+        type="file"
+        ref={videoInputRef}
+        accept="video/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files) {
+            handleChangeMedias(Array.from(e.target.files));
+            e.target.value = ''; // Limpa o input para permitir selecionar o mesmo arquivo novamente
+          }
+        }}
+      />
+      <input
+        type="file"
+        ref={documentInputRef}
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files) {
+            handleChangeMedias(Array.from(e.target.files));
+            e.target.value = ''; // Limpa o input para permitir selecionar o mesmo arquivo novamente
+          }
+        }}
+      />
     </>
   );
 };
@@ -255,17 +485,22 @@ const ActionButtons = (props) => {
     handleCancelAudio,
     handleUploadAudio,
     handleStartRecording,
+    handleOpenModalForward,
+    showSelectMessageCheckbox,
+    selectedMedias = []
   } = props;
   const classes = useStyles();
-  if (inputMessage) {
+  
+  if (inputMessage || selectedMedias.length > 0 || showSelectMessageCheckbox) {
     return (
       <IconButton
         aria-label="sendMessage"
         component="span"
-        onClick={handleSendMessage}
+        onClick={showSelectMessageCheckbox ? handleOpenModalForward : handleSendMessage}
         disabled={loading}
       >
-        <SendIcon className={classes.sendMessageIcons} />
+        {showSelectMessageCheckbox ?
+          <Reply className={classes.ForwardMessageIcons} /> : <SendIcon className={classes.sendMessageIcons} />}
       </IconButton>
     );
   } else if (recording) {
@@ -322,54 +557,13 @@ const CustomInput = (props) => {
     handleSendMessage,
     handleInputPaste,
     disableOption,
+    replyingMessage,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    isDragOver
   } = props;
   const classes = useStyles();
-  const [quickMessages, setQuickMessages] = useState([]);
-  const [options, setOptions] = useState([]);
-  const [popupOpen, setPopupOpen] = useState(false);
-
-  const { user } = useContext(AuthContext);
-
-  const { list: listQuickMessages } = useQuickMessages();
-
-  useEffect(() => {
-    async function fetchData() {
-      const companyId = localStorage.getItem("companyId");
-      const messages = await listQuickMessages({ companyId, userId: user.id });
-      const options = messages.map((m) => {
-        let truncatedMessage = m.message;
-        if (isString(truncatedMessage) && truncatedMessage.length > 35) {
-          truncatedMessage = m.message.substring(0, 35) + "...";
-        }
-        return {
-          value: m.message,
-          label: `/${m.shortcode} - ${truncatedMessage}`,
-        };
-      });
-      setQuickMessages(options);
-    }
-    fetchData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (
-      isString(inputMessage) &&
-      !isEmpty(inputMessage) &&
-      inputMessage.length > 1
-    ) {
-      const firstWord = inputMessage.charAt(0);
-      setPopupOpen(firstWord.indexOf("/") > -1);
-
-      const filteredOptions = quickMessages.filter(
-        (m) => m.label.indexOf(inputMessage) > -1
-      );
-      setOptions(filteredOptions);
-    } else {
-      setPopupOpen(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputMessage]);
 
   const onKeyPress = (e) => {
     if (loading || e.shiftKey) return;
@@ -399,53 +593,266 @@ const CustomInput = (props) => {
   };
 
   return (
-    <div className={classes.messageInputWrapper}>
-      <Autocomplete
-        freeSolo
-        open={popupOpen}
-        id="grouped-demo"
+    <div 
+      className={classes.messageInputWrapper}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {isDragOver && (
+        <div className={classes.dragOverlay}>
+          <div className={classes.dragOverlayText}>
+            Solte os arquivos aqui
+          </div>
+        </div>
+      )}
+      <InputBase
+        inputRef={setInputRef}
+        placeholder={renderPlaceholder()}
+        multiline
+        className={classes.messageInput}
+        maxRows={5}
         value={inputMessage}
-        options={options}
-        closeIcon={null}
-        getOptionLabel={(option) => {
-          if (isObject(option)) {
-            return option.label;
-          } else {
-            return option;
-          }
-        }}
-        onChange={(event, opt) => {
-          if (isObject(opt) && has(opt, "value")) {
-            setInputMessage(opt.value);
-            setTimeout(() => {
-              inputRef.current.scrollTop = inputRef.current.scrollHeight;
-            }, 200);
-          }
-        }}
-        onInputChange={(event, opt, reason) => {
-          if (reason === "input") {
-            setInputMessage(event.target.value);
-          }
-        }}
+        onChange={(e) => setInputMessage(e.target.value)}
         onPaste={onPaste}
         onKeyPress={onKeyPress}
-        style={{ width: "100%" }}
-        renderInput={(params) => {
-          const { InputLabelProps, InputProps, ...rest } = params;
-          return (
-            <InputBase
-              {...params.InputProps}
-              {...rest}
-              disabled={disableOption()}
-              inputRef={setInputRef}
-              placeholder={renderPlaceholder()}
-              multiline
-              className={classes.messageInput}
-              maxRows={5}
-            />
-          );
-        }}
+        disabled={disableOption()}
       />
+    </div>
+  );
+};
+
+const GeminiSuggestions = ({ suggestions, loading, onSuggestionClick, onClose }) => {
+  const classes = useStyles();
+  const containerRef = useRef(null);
+  const [scrollPosition, setScrollPosition] = useState(0);
+  const [maxScroll, setMaxScroll] = useState(0);
+
+  useEffect(() => {
+    if (containerRef.current) {
+      setMaxScroll(containerRef.current.scrollWidth - containerRef.current.clientWidth);
+    }
+  }, [suggestions]);
+
+  const handleScroll = (direction) => {
+    if (!containerRef.current) return;
+    
+    const container = containerRef.current;
+    const scrollAmount = 200;
+    
+    if (direction === 'left') {
+      container.scrollLeft -= scrollAmount;
+    } else {
+      container.scrollLeft += scrollAmount;
+    }
+    
+    setTimeout(() => {
+      setScrollPosition(container.scrollLeft);
+    }, 300);
+  };
+
+  if (!suggestions || suggestions.length === 0) {
+    if (loading) {
+      return (
+        <div className={classes.quickMessagesWrapper}>
+          <div style={{ padding: '10px', textAlign: 'center', color: '#666' }}>
+            Carregando sugestões...
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
+
+  return (
+    <div className={classes.quickMessagesWrapper}>
+      <div style={{ 
+        display: 'flex', 
+        justifyContent: 'space-between', 
+        alignItems: 'center',
+        padding: '5px 10px',
+        backgroundColor: '#f5f5f5',
+        borderBottom: '1px solid #e0e0e0'
+      }}>
+        <Typography variant="caption" style={{ fontWeight: 600, color: '#666' }}>
+          Sugestões do Gemini
+        </Typography>
+        <IconButton 
+          size="small" 
+          onClick={onClose}
+          style={{ padding: '4px' }}
+        >
+          <ClearIcon fontSize="small" />
+        </IconButton>
+      </div>
+      {scrollPosition > 0 && (
+        <IconButton 
+          className={`${classes.navButton} left`}
+          onClick={() => handleScroll('left')}
+        >
+          <ChevronLeft />
+        </IconButton>
+      )}
+
+      <div 
+        className={classes.quickMessagesContainer} 
+        ref={containerRef}
+        onScroll={(e) => setScrollPosition(e.target.scrollLeft)}
+      >
+        {suggestions.map((suggestion, index) => (
+          <Button
+            key={index}
+            variant="contained"
+            disableElevation
+            className={classes.quickMessageButton}
+            onClick={() => onSuggestionClick(suggestion)}
+            style={{ backgroundColor: '#4285f4' }}
+          >
+            <Message className="start-icon" />
+            {suggestion}
+          </Button>
+        ))}
+      </div>
+
+      {scrollPosition < maxScroll && (
+        <IconButton 
+          className={`${classes.navButton} right`}
+          onClick={() => handleScroll('right')}
+        >
+          <ChevronRight />
+        </IconButton>
+      )}
+    </div>
+  );
+};
+
+const QuickMessages = ({ quickMessages, handleQuickMessageClick, inputMessage }) => {
+  const classes = useStyles();
+  const containerRef = useRef(null);
+  const [scrollPosition, setScrollPosition] = useState(0);
+  const [maxScroll, setMaxScroll] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [startX, setStartX] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
+
+  const filteredQuickMessages = inputMessage.startsWith('/') 
+    ? quickMessages.filter(msg => 
+        msg.shortcode.toLowerCase().includes(inputMessage.slice(1).toLowerCase())
+      )
+    : quickMessages;
+
+  useEffect(() => {
+    if (containerRef.current) {
+      setMaxScroll(containerRef.current.scrollWidth - containerRef.current.clientWidth);
+    }
+  }, [filteredQuickMessages]);
+
+  const handleScroll = (direction) => {
+    if (!containerRef.current) return;
+    
+    const container = containerRef.current;
+    const scrollAmount = 200;
+    
+    if (direction === 'left') {
+      container.scrollLeft -= scrollAmount;
+    } else {
+      container.scrollLeft += scrollAmount;
+    }
+    
+    setTimeout(() => {
+      setScrollPosition(container.scrollLeft);
+    }, 300);
+  };
+
+  const handleMouseDown = (e) => {
+    setIsDragging(true);
+    setStartX(e.pageX - containerRef.current.offsetLeft);
+    setScrollLeft(containerRef.current.scrollLeft);
+  };
+
+  const handleMouseLeave = () => {
+    setIsDragging(false);
+  };
+
+  const handleMouseUp = () => {
+    setIsDragging(false);
+  };
+
+  const handleMouseMove = (e) => {
+    if (!isDragging) return;
+    e.preventDefault();
+    const x = e.pageX - containerRef.current.offsetLeft;
+    const walk = (x - startX) * 2;
+    containerRef.current.scrollLeft = scrollLeft - walk;
+    setScrollPosition(containerRef.current.scrollLeft);
+  };
+
+  const handleTouchStart = (e) => {
+    setIsDragging(true);
+    setStartX(e.touches[0].pageX - containerRef.current.offsetLeft);
+    setScrollLeft(containerRef.current.scrollLeft);
+  };
+
+  const handleTouchMove = (e) => {
+    if (!isDragging) return;
+    const x = e.touches[0].pageX - containerRef.current.offsetLeft;
+    const walk = (x - startX) * 2;
+    containerRef.current.scrollLeft = scrollLeft - walk;
+    setScrollPosition(containerRef.current.scrollLeft);
+  };
+
+  const handleTouchEnd = () => {
+    setIsDragging(false);
+  };
+
+  if (filteredQuickMessages.length === 0) return null;
+
+  return (
+    <div className={classes.quickMessagesWrapper}>
+      {scrollPosition > 0 && (
+        <IconButton 
+          className={`${classes.navButton} left`}
+          onClick={() => handleScroll('left')}
+        >
+          <ChevronLeft />
+        </IconButton>
+      )}
+
+      <div 
+        className={classes.quickMessagesContainer} 
+        ref={containerRef}
+        onScroll={(e) => setScrollPosition(e.target.scrollLeft)}
+        onMouseDown={handleMouseDown}
+        onMouseLeave={handleMouseLeave}
+        onMouseUp={handleMouseUp}
+        onMouseMove={handleMouseMove}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
+        {filteredQuickMessages.map((message, index) => (
+          <Button
+            key={index}
+            variant="contained"
+            disableElevation
+            className={classes.quickMessageButton}
+            onClick={() => handleQuickMessageClick(message)}
+          >
+            <Message className="start-icon" />
+            {message.shortcode}
+            <TrendingUp className="end-icon" />
+          </Button>
+        ))}
+      </div>
+
+      {scrollPosition < maxScroll && (
+        <IconButton 
+          className={`${classes.navButton} right`}
+          onClick={() => handleScroll('right')}
+        >
+          <ChevronRight />
+        </IconButton>
+      )}
     </div>
   );
 };
@@ -453,18 +860,38 @@ const CustomInput = (props) => {
 const MessageInputCustom = (props) => {
   const { ticketStatus, ticketId } = props;
   const classes = useStyles();
-
+  const [percentLoading, setPercentLoading] = useState(0);
   const [medias, setMedias] = useState([]);
   const [inputMessage, setInputMessage] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [selectedMedias, setSelectedMedias] = useState([]);
   const inputRef = useRef();
   const { setReplyingMessage, replyingMessage } =
     useContext(ReplyMessageContext);
   const { user } = useContext(AuthContext);
 
   const [signMessage, setSignMessage] = useLocalStorage("signOption", true);
+
+  const {
+    selectedMessages,
+    setForwardMessageModalOpen,
+    showSelectMessageCheckbox } = useContext(ForwardMessageContext);
+
+  const [quickMessages, setQuickMessages] = useState([]);
+  const { list: listQuickMessages } = useQuickMessages();
+
+  const [geminiSuggestions, setGeminiSuggestions] = useState([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const lastPromptRef = useRef("");
+  const suggestionsCacheRef = useRef(new Map()); // Cache de sugestões
+  const lastRequestTimeRef = useRef(0); // Controle de rate limiting
+  const requestCountRef = useRef(0); // Contador de requisições
+  const MIN_TIME_BETWEEN_REQUESTS = 2000; // 2 segundos entre requisições
+  const MIN_CHARS_FOR_REQUEST = 3; // Mínimo de 3 caracteres após "!"
 
   useEffect(() => {
     inputRef.current.focus();
@@ -476,36 +903,385 @@ const MessageInputCustom = (props) => {
       setInputMessage("");
       setShowEmoji(false);
       setMedias([]);
+      setSelectedMedias([]);
       setReplyingMessage(null);
+      setShowSuggestions(false);
+      setGeminiSuggestions([]);
+      lastPromptRef.current = "";
     };
   }, [ticketId, setReplyingMessage]);
 
-  // const handleChangeInput = e => {
-  // 	if (isObject(e) && has(e, 'value')) {
-  // 		setInputMessage(e.value);
-  // 	} else {
-  // 		setInputMessage(e.target.value)
-  // 	}
-  // };
+  useEffect(() => {
+    async function fetchData() {
+      const companyId = localStorage.getItem("companyId");
+      const messages = await listQuickMessages({ companyId, userId: user.id });
+      setQuickMessages(messages);
+    }
+    fetchData();
+  }, []);
+
+  // Detectar "!" e buscar sugestões com cache e rate limiting
+  useEffect(() => {
+    const fetchSuggestions = async () => {
+      const trimmedMessage = inputMessage.trim();
+      
+      // Verificar se começa com "!" e tem pelo menos 2 caracteres
+      if (trimmedMessage.startsWith("!") && trimmedMessage.length > 1) {
+        const prompt = trimmedMessage.substring(1).trim(); // Texto após "!"
+        
+        // Verificar se tem caracteres suficientes
+        if (prompt.length < MIN_CHARS_FOR_REQUEST) {
+          setShowSuggestions(false);
+          setGeminiSuggestions([]);
+          return;
+        }
+        
+        if (prompt.length > 0) {
+          // Verificar cache primeiro
+          const cacheKey = prompt.toLowerCase();
+          const cachedSuggestions = suggestionsCacheRef.current.get(cacheKey);
+          
+          if (cachedSuggestions) {
+            // Usar sugestões do cache
+            setGeminiSuggestions(cachedSuggestions);
+            setShowSuggestions(true);
+            lastPromptRef.current = prompt;
+            return;
+          }
+          
+          // Verificar rate limiting
+          const now = Date.now();
+          const timeSinceLastRequest = now - lastRequestTimeRef.current;
+          
+          if (timeSinceLastRequest < MIN_TIME_BETWEEN_REQUESTS && lastRequestTimeRef.current > 0) {
+            // Aguardar antes de fazer nova requisição
+            // Não fazer requisição agora, apenas mostrar loading
+            setShowSuggestions(true);
+            setLoadingSuggestions(true);
+            return;
+          }
+          
+          // Verificar se o prompt mudou para evitar requisições desnecessárias
+          if (lastPromptRef.current !== prompt && !loadingSuggestions) {
+            setLoadingSuggestions(true);
+            setShowSuggestions(true);
+            lastPromptRef.current = prompt;
+            lastRequestTimeRef.current = now;
+            requestCountRef.current += 1;
+            
+            try {
+              const response = await api.post("/gemini/suggestions", {
+                prompt: prompt
+              });
+              if (response.data && response.data.suggestions) {
+                const suggestions = response.data.suggestions;
+                setGeminiSuggestions(suggestions);
+                // Armazenar no cache (expira após 5 minutos)
+                suggestionsCacheRef.current.set(cacheKey, suggestions);
+                setTimeout(() => {
+                  suggestionsCacheRef.current.delete(cacheKey);
+                }, 5 * 60 * 1000); // 5 minutos
+              } else {
+                throw new Error("Resposta inválida do servidor");
+              }
+            } catch (error) {
+              console.error("Erro ao buscar sugestões:", error);
+              const errorMessage = error?.response?.data?.error || 
+                                 error?.message || 
+                                 "Erro ao buscar sugestões do Gemini. Verifique se o token está configurado corretamente.";
+              
+              // Verificar se é erro 429 (rate limit)
+              if (error?.response?.status === 429 || errorMessage.includes("Resource exhausted") || errorMessage.includes("429") || errorMessage.includes("Limite de requisições")) {
+                toastError("Limite de requisições excedido. Aguarde alguns segundos antes de tentar novamente.");
+                // Limpar cache para forçar nova tentativa depois
+                suggestionsCacheRef.current.delete(cacheKey);
+                // Aguardar mais tempo antes da próxima tentativa (30 segundos)
+                lastRequestTimeRef.current = now + 30000;
+                // Mostrar sugestões padrão enquanto aguarda
+                const defaultSuggestions = [
+                  "Olá! Como posso ajudá-lo hoje?",
+                  "Bem-vindo! Em que posso ser útil?",
+                  "Oi! Estou aqui para ajudar.",
+                  "Olá! Fico feliz em poder ajudar você.",
+                  "Oi! Como posso tornar seu dia melhor?"
+                ];
+                setGeminiSuggestions(defaultSuggestions);
+                setShowSuggestions(true);
+                // Não limpar o prompt para permitir nova tentativa depois
+              } else {
+                toastError(errorMessage);
+                setShowSuggestions(false);
+                setGeminiSuggestions([]);
+                lastPromptRef.current = "";
+              }
+            } finally {
+              setLoadingSuggestions(false);
+            }
+          } else if (!showSuggestions && prompt.length > 0) {
+            // Se não está mostrando mas deveria, mostrar
+            setShowSuggestions(true);
+          }
+        } else {
+          // Se só tem "!" sem texto, esconder sugestões
+          setShowSuggestions(false);
+          setGeminiSuggestions([]);
+          lastPromptRef.current = "";
+        }
+      } else if (!trimmedMessage.startsWith("!") && showSuggestions) {
+        // Se não começa mais com "!", esconder sugestões
+        setShowSuggestions(false);
+        setGeminiSuggestions([]);
+        lastPromptRef.current = "";
+      }
+    };
+
+    // Aumentar debounce para 1000ms (1 segundo) para reduzir requisições
+    const timeoutId = setTimeout(fetchSuggestions, 1000);
+    return () => clearTimeout(timeoutId);
+  }, [inputMessage, loadingSuggestions, showSuggestions]);
+
+  const handleOpenModalForward = () => {
+    if (selectedMessages.length === 0) {
+      setForwardMessageModalOpen(false)
+      toastError(i18n.t("messagesList.header.notMessage"));
+      return;
+    }
+    setForwardMessageModalOpen(true);
+  }
 
   const handleAddEmoji = (e) => {
     let emoji = e.native;
     setInputMessage((prevState) => prevState + emoji);
   };
 
-  const handleChangeMedias = (e) => {
-    if (!e.target.files) {
-      return;
-    }
+  const isMediaFile = (file) => {
+    return file.type.startsWith('image/') || 
+           file.type.startsWith('video/') || 
+           file.type.startsWith('application/') ||
+           file.type === '' || // For files without extension
+           !file.type.startsWith('audio/');
+  };
 
-    const selectedMedias = Array.from(e.target.files);
-    setMedias(selectedMedias);
+  const handleChangeMedias = (selectedFiles) => {
+    const mediaFiles = selectedFiles.filter(isMediaFile);
+    const audioFiles = selectedFiles.filter(file => !isMediaFile(file));
+    
+    if (mediaFiles.length > 0) {
+      // Limit to 100 files total
+      const currentTotal = selectedMedias.length + mediaFiles.length;
+      if (currentTotal > 100) {
+        toastError("Máximo de 100 arquivos permitido");
+        return;
+      }
+      
+      setSelectedMedias(prev => [...prev, ...mediaFiles]);
+    }
+    
+    if (audioFiles.length > 0) {
+      // Direct upload for audio files
+      setMedias(audioFiles);
+    }
   };
 
   const handleInputPaste = (e) => {
     if (e.clipboardData.files[0]) {
-      setMedias([e.clipboardData.files[0]]);
+      const files = Array.from(e.clipboardData.files);
+      handleChangeMedias(files);
     }
+  };
+
+  // Drag and Drop handlers
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragOver && ticketStatus === "open") {
+      setIsDragOver(true);
+    }
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Only hide overlay if leaving the input wrapper completely
+    if (!e.currentTarget.contains(e.relatedTarget)) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    
+    if (ticketStatus !== "open") return;
+    
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) {
+      handleChangeMedias(files);
+    }
+  };
+
+  const handleAddMoreMedia = (newFiles) => {
+    const mediaFiles = newFiles.filter(isMediaFile);
+    const currentTotal = selectedMedias.length + mediaFiles.length;
+    
+    if (currentTotal > 100) {
+      toastError("Máximo de 100 arquivos permitido");
+      return;
+    }
+    
+    setSelectedMedias(prev => [...prev, ...mediaFiles]);
+  };
+
+  const handleRemoveMedia = (index) => {
+    setSelectedMedias(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSendMediaWithMessage = async () => {
+    if (!selectedMedias || selectedMedias.length === 0) return;
+    
+    setLoading(true);
+    const caption = inputMessage.trim();
+    
+    try {
+      // Process each media file
+      for (const media of selectedMedias) {
+        const formData = new FormData();
+        formData.append("fromMe", true);
+        
+        // Aplicar assinatura se estiver ativa
+        let messageBody = "";
+        if (caption) {
+          // Se há legenda, aplicar assinatura se ativa
+          messageBody = signMessage ? `*${user?.name}:*\n${caption}` : caption;
+        }
+        // Se não há legenda, messageBody fica vazio (não envia nome do arquivo)
+        
+        if (media.type.startsWith('image/')) {
+          await new Promise((resolve, reject) => {
+            new Compressor(media, {
+              quality: 0.7,
+              success: async (compressedMedia) => {
+                formData.append("medias", compressedMedia);
+                formData.append("body", messageBody);
+                await uploadMedia(formData);
+                resolve();
+              },
+              error: async (err) => {
+                console.log(err.message);
+                formData.append("medias", media);
+                formData.append("body", messageBody);
+                await uploadMedia(formData);
+                resolve();
+              },
+            });
+          });
+        } else {
+          formData.append("medias", media);
+          formData.append("body", messageBody);
+          await uploadMedia(formData);
+        }
+      }
+    } catch (err) {
+      toastError(err);
+    }
+    
+    setSelectedMedias([]);
+    setInputMessage("");
+    setLoading(false);
+  };
+
+  const uploadMedia = async (formData) => {
+    try {
+      await api.post(`/messages/${ticketId}`, formData, {
+        onUploadProgress: (event) => {
+          let progress = Math.round((event.loaded * 100) / event.total);
+          setPercentLoading(progress);
+        },
+      });
+      setPercentLoading(0);
+    } catch (err) {
+      throw err;
+    }
+  };
+
+  const handleUploadQuickMessageMedia = async (blob, message) => {
+    setLoading(true);
+    try {
+      const extension = blob.type.split("/")[1];
+            const formData = new FormData();
+      const filename = `${new Date().getTime()}.${extension}`;
+      formData.append("medias", blob, filename);
+      
+      // Aplicar assinatura se estiver ativa
+      const messageBody = signMessage 
+        ? `*${user?.name}:*\n${message}`
+        : message;
+      
+      formData.append("body", messageBody || "");
+      formData.append("fromMe", true);
+
+      await api.post(`/messages/${ticketId}`, formData);
+    } catch (err) {
+      toastError(err);
+      setLoading(false);
+    }
+    setLoading(false);
+  };
+  
+  const handleQuickMessageClick = async (message) => {
+    if (message.mediaPath) {
+      try {
+        const { data } = await axios.get(message.mediaPath, {
+          responseType: "blob",
+        });
+        await handleUploadQuickMessageMedia(data, message.message);
+        return;
+      } catch (err) {
+        toastError(err);
+      }
+    } else {
+      const messageToSend = signMessage 
+        ? `*${user?.name}:*\n${message.message}` 
+        : message.message;
+      
+      try {
+        await api.post(`/messages/${ticketId}`, {
+          read: 1,
+          fromMe: true,
+          mediaUrl: "",
+          body: messageToSend,
+          quotedMsg: replyingMessage,
+        });
+        setInputMessage("");
+      } catch (err) {
+        toastError(err);
+      }
+    }
+  };
+
+  const handleGeminiSuggestionClick = (suggestion) => {
+    setInputMessage(suggestion);
+    setShowSuggestions(false);
+    setGeminiSuggestions([]);
+    lastPromptRef.current = "";
+    if (inputRef.current) {
+      inputRef.current.focus();
+    }
+  };
+
+  const handleCloseSuggestions = () => {
+    setShowSuggestions(false);
+    setGeminiSuggestions([]);
+    // Remover apenas o "!" e manter o resto do texto se houver
+    const currentText = inputMessage.trim();
+    if (currentText.startsWith("!")) {
+      const textAfterExclamation = currentText.substring(1).trim();
+      setInputMessage(textAfterExclamation);
+    } else {
+      setInputMessage("");
+    }
+    lastPromptRef.current = "";
   };
 
   const handleUploadMedia = async (e) => {
@@ -514,22 +1290,71 @@ const MessageInputCustom = (props) => {
 
     const formData = new FormData();
     formData.append("fromMe", true);
-    medias.forEach((media) => {
-      formData.append("medias", media);
-      formData.append("body", media.name);
+    const caption = inputMessage.trim();
+
+    medias.forEach(async (media, idx) => {
+      const file = media;
+      if (!file) { return; }
+
+      // Para mídias, não enviar nome do arquivo (apenas mídia)
+      let messageBody = "";
+      if (signMessage && caption) {
+        messageBody = `*${user?.name}:*\n${caption}`;
+      } else if (caption) {
+        messageBody = caption;
+      }
+
+      if (media?.type.split('/')[0] == 'image') {
+        new Compressor(file, {
+          quality: 0.7,
+          async success(media) {
+            formData.append("medias", media);
+            formData.append("body", messageBody);
+          },
+          error(err) {
+            console.log(err.message);
+          },
+        });
+      } else {
+        formData.append("medias", media);
+        formData.append("body", messageBody);
+      }
     });
 
-    try {
-      await api.post(`/messages/${ticketId}`, formData);
-    } catch (err) {
-      toastError(err);
-    }
-
-    setLoading(false);
-    setMedias([]);
-  };
+    setTimeout(async()=> {
+      try {
+        await api.post(`/messages/${ticketId}`, formData, {
+          onUploadProgress: (event) => {
+            let progress = Math.round(
+              (event.loaded * 100) / event.total
+            );
+            setPercentLoading(progress);
+          },
+        })
+          .then((response) => {
+            setLoading(false)
+            setMedias([])
+            setPercentLoading(0);
+          })
+          .catch((err) => {
+            console.error(err);
+          });
+      } catch (err) {
+        toastError(err);
+      }
+    },2000)
+  }
 
   const handleSendMessage = async () => {
+    // Se há mídia selecionada, enviar mídia com legenda
+    if (selectedMedias.length > 0) {
+      await handleSendMediaWithMessage();
+      setShowEmoji(false);
+      setReplyingMessage(null);
+      return;
+    }
+
+    // Se não há mídia, enviar apenas texto
     if (inputMessage.trim() === "") return;
     setLoading(true);
 
@@ -580,7 +1405,7 @@ const MessageInputCustom = (props) => {
       const formData = new FormData();
       const filename = `audio-record-site-${new Date().getTime()}.mp3`;
       formData.append("medias", blob, filename);
-      formData.append("body", filename);
+      formData.append("body", "");
       formData.append("fromMe", true);
 
       await api.post(`/messages/${ticketId}`, formData);
@@ -648,12 +1473,11 @@ const MessageInputCustom = (props) => {
 
         {loading ? (
           <div>
-            <CircularProgress className={classes.circleLoading} />
+            <LinearWithValueLabel progress={percentLoading} />
           </div>
         ) : (
           <span>
             {medias[0]?.name}
-            {/* <img src={media.preview} alt=""></img> */}
           </span>
         )}
         <IconButton
@@ -668,51 +1492,91 @@ const MessageInputCustom = (props) => {
     );
   else {
     return (
-      <Paper square elevation={0} className={classes.mainWrapper}>
-        {replyingMessage && renderReplyingMessage(replyingMessage)}
-        <div className={classes.newMessageBox}>
-          <EmojiOptions
-            disabled={disableOption()}
-            handleAddEmoji={handleAddEmoji}
-            showEmoji={showEmoji}
-            setShowEmoji={setShowEmoji}
-          />
+      <>        
+        <Paper square elevation={0} className={classes.mainWrapper}>
+          {replyingMessage && renderReplyingMessage(replyingMessage)}
+          
+          {/* MediaPreview acima do input */}
+          {selectedMedias.length > 0 && (
+            <MediaPreview
+              medias={selectedMedias}
+              onAddMore={handleAddMoreMedia}
+              onRemoveMedia={handleRemoveMedia}
+              onClear={() => setSelectedMedias([])}
+            />
+          )}
+          
+          {/* Sugestões do Gemini */}
+          {showSuggestions && (
+            <GeminiSuggestions
+              suggestions={geminiSuggestions}
+              loading={loadingSuggestions}
+              onSuggestionClick={handleGeminiSuggestionClick}
+              onClose={handleCloseSuggestions}
+            />
+          )}
+          
+          {quickMessages.length > 0 && !showSuggestions && (
+            <QuickMessages 
+              quickMessages={quickMessages} 
+              handleQuickMessageClick={handleQuickMessageClick}
+              inputMessage={inputMessage}
+            />
+          )}
 
-          <FileInput
-            disableOption={disableOption}
-            handleChangeMedias={handleChangeMedias}
-          />
+          <div className={classes.newMessageBox}>
+            <EmojiOptions
+              disabled={disableOption()}
+              handleAddEmoji={handleAddEmoji}
+              showEmoji={showEmoji}
+              setShowEmoji={setShowEmoji}
+            />
 
-          <SignSwitch
-            width={props.width}
-            setSignMessage={setSignMessage}
-            signMessage={signMessage}
-          />
+            <FileInput
+              disableOption={disableOption}
+              handleChangeMedias={handleChangeMedias}
+              setMedias={setMedias}
+              setInputMessage={setInputMessage}
+            />
 
-          <CustomInput
-            loading={loading}
-            inputRef={inputRef}
-            ticketStatus={ticketStatus}
-            inputMessage={inputMessage}
-            setInputMessage={setInputMessage}
-            // handleChangeInput={handleChangeInput}
-            handleSendMessage={handleSendMessage}
-            handleInputPaste={handleInputPaste}
-            disableOption={disableOption}
-          />
+            <SignSwitch
+              width={props.width}
+              setSignMessage={setSignMessage}
+              signMessage={signMessage}
+            />
 
-          <ActionButtons
-            inputMessage={inputMessage}
-            loading={loading}
-            recording={recording}
-            ticketStatus={ticketStatus}
-            handleSendMessage={handleSendMessage}
-            handleCancelAudio={handleCancelAudio}
-            handleUploadAudio={handleUploadAudio}
-            handleStartRecording={handleStartRecording}
-          />
-        </div>
-      </Paper>
+            <CustomInput
+              loading={loading}
+              inputRef={inputRef}
+              ticketStatus={ticketStatus}
+              inputMessage={inputMessage}
+              setInputMessage={setInputMessage}
+              handleSendMessage={handleSendMessage}
+              handleInputPaste={handleInputPaste}
+              disableOption={disableOption}
+              replyingMessage={replyingMessage}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              isDragOver={isDragOver}
+            />
+
+            <ActionButtons
+              inputMessage={inputMessage}
+              loading={loading}
+              recording={recording}
+              ticketStatus={ticketStatus}
+              handleSendMessage={handleSendMessage}
+              handleCancelAudio={handleCancelAudio}
+              handleUploadAudio={handleUploadAudio}
+              handleStartRecording={handleStartRecording}
+              handleOpenModalForward={handleOpenModalForward}
+              showSelectMessageCheckbox={showSelectMessageCheckbox}
+              selectedMedias={selectedMedias}
+            />
+          </div>
+        </Paper>
+      </>
     );
   }
 };

@@ -1,8 +1,8 @@
 import * as Yup from "yup";
 import AppError from "../../errors/AppError";
 import Company from "../../models/Company";
-import User from "../../models/User";
 import Setting from "../../models/Setting";
+import User from "../../models/User";
 
 interface CompanyData {
   name: string;
@@ -66,20 +66,14 @@ const CreateCompanyService = async (
     dueDate,
     recurrence
   });
-  const [user, created] = await User.findOrCreate({
-    where: { name, email },
-    defaults: {
-      name: name,
-      email: email,
-      password: password || "mudar123",
-      profile: "admin",
-      companyId: company.id
-    }
-  });
 
-  if (!created) {
-    await user.update({ companyId: company.id });
-  }
+  const user = await User.create({
+    name: company.name,
+    email: company.email,
+    password: password || "mudar123",
+    profile: "admin",
+    companyId: company.id
+  });
 
   await Setting.findOrCreate({
     where: {
@@ -197,6 +191,59 @@ const CreateCompanyService = async (
     },
   });
 
+
+ // Enviar mensagem ao aceitar ticket
+    await Setting.findOrCreate({
+	where:{
+      companyId: company.id,
+      key: "sendGreetingAccepted",
+    },
+    defaults: {
+      companyId: company.id,
+      key: "sendGreetingAccepted",
+      value: "disabled"
+    },
+  });
+  
+ // Enviar mensagem de transferencia
+    await Setting.findOrCreate({
+	where:{
+      companyId: company.id,
+      key: "sendMsgTransfTicket",
+    },
+    defaults: {
+      companyId: company.id,
+      key: "sendMsgTransfTicket",
+      value: "disabled"
+    },
+ });
+
+ // Template mensagem de transferência
+    await Setting.findOrCreate({
+	where:{
+      companyId: company.id,
+      key: "sendMsgTransfTicketMessage",
+    },
+    defaults: {
+      companyId: company.id,
+      key: "sendMsgTransfTicketMessage",
+      value: "{{ms}} {{name}}, seu atendimento foi transferido. Departamento: {{queue}}. Atendente: {{agent}}."
+    },
+  });
+
+ // Template saudação ao aceitar
+    await Setting.findOrCreate({
+	where:{
+      companyId: company.id,
+      key: "sendGreetingAcceptedMessage",
+    },
+    defaults: {
+      companyId: company.id,
+      key: "sendGreetingAcceptedMessage",
+      value: "{{ms}} {{name}}, meu nome é {{agent}} e vou prosseguir com seu atendimento!"
+    },
+  });
+
   //userRating
   await Setting.findOrCreate({
     where: {
@@ -220,6 +267,43 @@ const CreateCompanyService = async (
       companyId: company.id,
       key: "chatBotType",
       value: "text"
+    },
+
+  });
+
+  await Setting.findOrCreate({
+    where: {
+      companyId: company.id,
+      key: "tokensgp"
+    },
+    defaults: {
+      companyId: company.id,
+      key: "tokensgp",
+      value: ""
+    },
+  });
+
+  await Setting.findOrCreate({
+    where: {
+      companyId: company.id,
+      key: "ipsgp"
+    },
+    defaults: {
+      companyId: company.id,
+      key: "ipsgp",
+      value: ""
+    },
+  });
+
+  await Setting.findOrCreate({
+    where: {
+      companyId: company.id,
+      key: "appsgp"
+    },
+    defaults: {
+      companyId: company.id,
+      key: "appsgp",
+      value: ""
     },
   });
 

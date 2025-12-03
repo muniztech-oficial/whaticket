@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from "react";
-
+import React, { useContext, useState, useEffect, useRef } from "react";
 import Paper from "@material-ui/core/Paper";
 import Container from "@material-ui/core/Container";
 import Grid from "@material-ui/core/Grid";
@@ -9,14 +8,27 @@ import InputLabel from "@material-ui/core/InputLabel";
 import Select from "@material-ui/core/Select";
 import TextField from "@material-ui/core/TextField";
 import FormHelperText from "@material-ui/core/FormHelperText";
+import Typography from "@material-ui/core/Typography";
+import { Button } from "@material-ui/core";
 
 import SpeedIcon from "@material-ui/icons/Speed";
 import GroupIcon from "@material-ui/icons/Group";
 import AssignmentIcon from "@material-ui/icons/Assignment";
 import PersonIcon from "@material-ui/icons/Person";
-import TodayIcon from '@material-ui/icons/Today';
-import BlockIcon from '@material-ui/icons/Block';
-import DoneIcon from '@material-ui/icons/Done';
+import CallIcon from "@material-ui/icons/Call";
+import MobileFriendlyIcon from '@material-ui/icons/MobileFriendly';
+import StoreIcon from '@material-ui/icons/Store';
+import RecordVoiceOverIcon from "@material-ui/icons/RecordVoiceOver";
+import GroupAddIcon from "@material-ui/icons/GroupAdd";
+import HourglassEmptyIcon from "@material-ui/icons/HourglassEmpty";
+import CheckCircleIcon from "@material-ui/icons/CheckCircle";
+import ForumIcon from "@material-ui/icons/Forum";
+import FilterListIcon from "@material-ui/icons/FilterList";
+import ClearIcon from "@material-ui/icons/Clear";
+import SendIcon from "@material-ui/icons/Send";
+import MessageIcon from "@material-ui/icons/Message";
+import AccessAlarmIcon from "@material-ui/icons/AccessAlarm";
+import TimerIcon from "@material-ui/icons/Timer";
 
 import { makeStyles } from "@material-ui/core/styles";
 import { grey, blue } from "@material-ui/core/colors";
@@ -24,71 +36,100 @@ import { toast } from "react-toastify";
 
 import Chart from "./Chart";
 import ButtonWithSpinner from "../../components/ButtonWithSpinner";
-
 import CardCounter from "../../components/Dashboard/CardCounter";
 import TableAttendantsStatus from "../../components/Dashboard/TableAttendantsStatus";
 import { isArray } from "lodash";
 
-import useDashboard from "../../hooks/useDashboard";
-import useCompanies from "../../hooks/useCompanies";
+import { AuthContext } from "../../context/Auth/AuthContext";
 
+import useDashboard from "../../hooks/useDashboard";
+import useTickets from "../../hooks/useTickets";
+import useUsers from "../../hooks/useUsers";
+import useContacts from "../../hooks/useContacts";
+import useMessages from "../../hooks/useMessages";
+import { ChatsUser } from "./ChartsUser";
+
+import Filters from "./Filters";
 import { isEmpty } from "lodash";
 import moment from "moment";
+import { ChartsDate } from "./ChartsDate";
+import ChartsAppointmentsAtendent from "./ChartsAppointmentsAtendent";
+import ChartsRushHour from "./ChartsRushHour";
+import ChartsDepartamentRatings from "./ChartsDepartamentRatings";
 
 const useStyles = makeStyles((theme) => ({
   container: {
     paddingTop: theme.spacing(4),
     paddingBottom: theme.spacing(4),
   },
-  fixedHeightPaper: {
+  card: {
     padding: theme.spacing(2),
     display: "flex",
     flexDirection: "column",
-    height: 240,
-    overflowY: "auto",
-    ...theme.scrollbarStyles,
+    height: "100%",
+    borderRadius: theme.shape.borderRadius * 2,
+    boxShadow: theme.shadows[3],
+    transition: "all 0.3s ease",
+    "&:hover": {
+      transform: "translateY(-2px)",
+      boxShadow: theme.shadows[6],
+    },
+    background: `linear-gradient(135deg, ${theme.palette.primary.main} 0%, ${theme.palette.primary.dark} 100%)`,
+    color: theme.palette.primary.contrastText,
   },
-  cardAvatar: {
-    fontSize: "55px",
-    color: grey[500],
-    backgroundColor: "#ffffff",
-    width: theme.spacing(7),
-    height: theme.spacing(7),
+  cardContent: {
+    display: "flex",
+    alignItems: "center",
+    flex: 1,
+  },
+  cardText: {
+    flex: 1,
   },
   cardTitle: {
-    fontSize: "18px",
-    color: blue[700],
+    fontSize: "0.875rem",
+    fontWeight: 600,
+    marginBottom: theme.spacing(0.5),
+    opacity: 0.9,
   },
-  cardSubtitle: {
-    color: grey[600],
-    fontSize: "14px",
+  cardValue: {
+    fontSize: "1.75rem",
+    fontWeight: 700,
+    lineHeight: 1.2,
   },
-  alignRight: {
-    textAlign: "right",
+  cardIcon: {
+    fontSize: "2.5rem",
+    marginLeft: theme.spacing(2),
+    opacity: 0.8,
   },
-  fullWidth: {
-    width: "100%",
+  fixedHeightPaper: {
+    padding: theme.spacing(3),
+    borderRadius: theme.shape.borderRadius * 2,
+    height: "100%",
+    display: "flex",
+    flexDirection: "column",
   },
-  selectContainer: {
-    width: "100%",
-    textAlign: "left",
+  filterSection: {
+    marginBottom: theme.spacing(3),
+    padding: theme.spacing(2),
+    borderRadius: theme.shape.borderRadius * 2,
+    backgroundColor: theme.palette.background.paper,
   },
 }));
 
 const Dashboard = () => {
   const classes = useStyles();
+
   const [counters, setCounters] = useState({});
   const [attendants, setAttendants] = useState([]);
-  const [filterType, setFilterType] = useState(1);
   const [period, setPeriod] = useState(0);
-  const [companyDueDate, setCompanyDueDate] = useState();
-  const [dateFrom, setDateFrom] = useState(
-    moment("1", "D").format("YYYY-MM-DD")
-  );
+  const [filterType, setFilterType] = useState(1);
+  const [dateFrom, setDateFrom] = useState(moment("1", "D").format("YYYY-MM-DD"));
   const [dateTo, setDateTo] = useState(moment().format("YYYY-MM-DD"));
   const [loading, setLoading] = useState(false);
+
   const { find } = useDashboard();
-  const { finding } = useCompanies();
+  const { user } = useContext(AuthContext);
+
   useEffect(() => {
     async function firstLoad() {
       await fetchData();
@@ -96,7 +137,6 @@ const Dashboard = () => {
     setTimeout(() => {
       firstLoad();
     }, 1000);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleChangePeriod(value) {
@@ -119,23 +159,15 @@ const Dashboard = () => {
     let params = {};
 
     if (period > 0) {
-      params = {
-        days: period,
-      };
+      params = { days: period };
     }
 
     if (!isEmpty(dateFrom) && moment(dateFrom).isValid()) {
-      params = {
-        ...params,
-        date_from: moment(dateFrom).format("YYYY-MM-DD"),
-      };
+      params = { ...params, date_from: moment(dateFrom).format("YYYY-MM-DD") };
     }
 
     if (!isEmpty(dateTo) && moment(dateTo).isValid()) {
-      params = {
-        ...params,
-        date_to: moment(dateTo).format("YYYY-MM-DD"),
-      };
+      params = { ...params, date_to: moment(dateTo).format("YYYY-MM-DD") };
     }
 
     if (Object.keys(params).length === 0) {
@@ -145,38 +177,10 @@ const Dashboard = () => {
     }
 
     const data = await find(params);
-
-
-
     setCounters(data.counters);
-    if (isArray(data.attendants)) {
-      setAttendants(data.attendants);
-    } else {
-      setAttendants([]);
-    }
-
+    setAttendants(isArray(data.attendants) ? data.attendants : []);
     setLoading(false);
   }
-
-  useEffect(() => {
-    async function fetchData() {
-      await loadCompanies();
-    }
-    fetchData();
-  }, [])
-  //let companyDueDate = localStorage.getItem("companyDueDate");
-  //const companyDueDate = localStorage.getItem("companyDueDate").toString();
-  const companyId = localStorage.getItem("companyId");
-  const loadCompanies = async () => {
-    setLoading(true);
-    try {
-      const companiesList = await finding(companyId);
-      setCompanyDueDate(moment(companiesList.dueDate).format("DD/MM/yyyy"));
-    } catch (e) {
-      // toast.error("Não foi possível carregar a lista de registros");
-    }
-    setLoading(false);
-  };
 
   function formatTime(minutes) {
     return moment()
@@ -185,32 +189,40 @@ const Dashboard = () => {
       .format("HH[h] mm[m]");
   }
 
+  const GetUsers = () => {
+    return attendants.filter(user => user.online).length;
+  };
+
+  const GetContacts = (all) => {
+    let props = all ? {} : {};
+    const { count } = useContacts(props);
+    return count;
+  };
+
   function renderFilters() {
     if (filterType === 1) {
       return (
         <>
           <Grid item xs={12} sm={6} md={4}>
             <TextField
+              fullWidth
               label="Data Inicial"
               type="date"
               value={dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
-              className={classes.fullWidth}
-              InputLabelProps={{
-                shrink: true,
-              }}
+              InputLabelProps={{ shrink: true }}
+              variant="outlined"
             />
           </Grid>
           <Grid item xs={12} sm={6} md={4}>
             <TextField
+              fullWidth
               label="Data Final"
               type="date"
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
-              className={classes.fullWidth}
-              InputLabelProps={{
-                shrink: true,
-              }}
+              InputLabelProps={{ shrink: true }}
+              variant="outlined"
             />
           </Grid>
         </>
@@ -218,13 +230,13 @@ const Dashboard = () => {
     } else {
       return (
         <Grid item xs={12} sm={6} md={4}>
-          <FormControl className={classes.selectContainer}>
+          <FormControl fullWidth variant="outlined">
             <InputLabel id="period-selector-label">Período</InputLabel>
             <Select
               labelId="period-selector-label"
-              id="period-selector"
               value={period}
               onChange={(e) => handleChangePeriod(e.target.value)}
+              label="Período"
             >
               <MenuItem value={0}>Nenhum selecionado</MenuItem>
               <MenuItem value={3}>Últimos 3 dias</MenuItem>
@@ -234,7 +246,6 @@ const Dashboard = () => {
               <MenuItem value={60}>Últimos 60 dias</MenuItem>
               <MenuItem value={90}>Últimos 90 dias</MenuItem>
             </Select>
-            <FormHelperText>Selecione o período desejado</FormHelperText>
           </FormControl>
         </Grid>
       );
@@ -242,108 +253,213 @@ const Dashboard = () => {
   }
 
   return (
-    <div>
-      <Container maxWidth="lg" className={classes.container}>
-        <Grid container spacing={3} justifyContent="flex-end">
-          <Grid item xs={12} sm={6} md={3}>
-            <CardCounter
-              icon={<TodayIcon fontSize="inherit" />}
-              title="Data Vencimento"
-              value={companyDueDate}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12}>
-            <Paper className={classes.fixedHeightPaper}>
-              <Chart />
+    <Container maxWidth="lg" className={classes.container}>
+      <Grid container spacing={3}>
+        {/* Cards Section */}
+        <Grid container item xs={12} spacing={3}>
+          {/* Conexões Ativas */}
+          {user.super && (
+            <Grid item xs={12} sm={6} md={4} lg={3}>
+              <Paper className={classes.card}>
+                <div className={classes.cardContent}>
+                  <div className={classes.cardText}>
+                    <Typography variant="subtitle2" className={classes.cardTitle}>
+                      Conexões Ativas
+                    </Typography>
+                    <Typography variant="h4" className={classes.cardValue}>
+                      {counters.totalWhatsappSessions || 0}
+                    </Typography>
+                  </div>
+                  <MobileFriendlyIcon className={classes.cardIcon} />
+                </div>
+              </Paper>
+            </Grid>
+          )}
+
+          {/* Empresas */}
+          {user.super && (
+            <Grid item xs={12} sm={6} md={4} lg={3}>
+              <Paper className={classes.card}>
+                <div className={classes.cardContent}>
+                  <div className={classes.cardText}>
+                    <Typography variant="subtitle2" className={classes.cardTitle}>
+                      Empresas
+                    </Typography>
+                    <Typography variant="h4" className={classes.cardValue}>
+                      {counters.totalCompanies || 0}
+                    </Typography>
+                  </div>
+                  <StoreIcon className={classes.cardIcon} />
+                </div>
+              </Paper>
+            </Grid>
+          )}
+
+          {/* Em Conversa */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    Em Conversa
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {counters.supportHappening || 0}
+                  </Typography>
+                </div>
+                <CallIcon className={classes.cardIcon} />
+              </div>
             </Paper>
           </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <FormControl className={classes.selectContainer}>
-              <InputLabel id="period-selector-label">Tipo de Filtro</InputLabel>
-              <Select
-                labelId="period-selector-label"
-                value={filterType}
-                onChange={(e) => handleChangeFilterType(e.target.value)}
-              >
-                <MenuItem value={1}>Filtro por Data</MenuItem>
-                <MenuItem value={2}>Filtro por Período</MenuItem>
-              </Select>
-              <FormHelperText>Selecione o período desejado</FormHelperText>
-            </FormControl>
+
+          {/* Aguardando */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    Aguardando
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {counters.supportPending || 0}
+                  </Typography>
+                </div>
+                <HourglassEmptyIcon className={classes.cardIcon} />
+              </div>
+            </Paper>
           </Grid>
 
-          {renderFilters()}
+          {/* Novos Contatos */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    Novos Contatos
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {GetContacts(true) || 0}
+                  </Typography>
+                </div>
+                <GroupAddIcon className={classes.cardIcon} />
+              </div>
+            </Paper>
+          </Grid>
 
-          <Grid item xs={12} className={classes.alignRight}>
-            <ButtonWithSpinner
-              loading={loading}
-              onClick={() => fetchData()}
-              variant="contained"
-              color="primary"
-            >
-              Filtrar
-            </ButtonWithSpinner>
+          {/* T.M. de Conversa */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    T.M. de Conversa
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {formatTime(counters.avgSupportTime || 0)}
+                  </Typography>
+                </div>
+                <AccessAlarmIcon className={classes.cardIcon} />
+              </div>
+            </Paper>
           </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<GroupIcon fontSize="inherit" />}
-              title="Atd. Pendentes"
-              value={counters.supportPending}
-              loading={loading}
-            />
+
+          {/* Finalizados */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    Finalizados
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {counters.supportFinished || 0}
+                  </Typography>
+                </div>
+                <CheckCircleIcon className={classes.cardIcon} />
+              </div>
+            </Paper>
           </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<GroupIcon fontSize="inherit" />}
-              title="Atd. Acontecendo"
-              value={counters.supportHappening}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<AssignmentIcon fontSize="inherit" />}
-              title="Atd. Realizados"
-              value={counters.supportFinished}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<PersonIcon fontSize="inherit" />}
-              title="Leads"
-              value={counters.leads}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<SpeedIcon fontSize="inherit" />}
-              title="T.M. de Atendimento"
-              value={formatTime(counters.avgSupportTime)}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <CardCounter
-              icon={<SpeedIcon fontSize="inherit" />}
-              title="T.M. de Espera"
-              value={formatTime(counters.avgWaitTime)}
-              loading={loading}
-            />
-          </Grid>
-          <Grid item xs={12}>
-            {attendants.length ? (
-              <TableAttendantsStatus
-                attendants={attendants}
-                loading={loading}
-              />
-            ) : null}
+
+          {/* T.M. de Espera */}
+          <Grid item xs={12} sm={6} md={4} lg={3}>
+            <Paper className={classes.card}>
+              <div className={classes.cardContent}>
+                <div className={classes.cardText}>
+                  <Typography variant="subtitle2" className={classes.cardTitle}>
+                    T.M. de Espera
+                  </Typography>
+                  <Typography variant="h4" className={classes.cardValue}>
+                    {formatTime(counters.avgWaitTime || 0)}
+                  </Typography>
+                </div>
+                <TimerIcon className={classes.cardIcon} />
+              </div>
+            </Paper>
           </Grid>
         </Grid>
-      </Container>
-    </div>
+
+        {/* Filters Section */}
+        <Grid item xs={12}>
+          <Paper className={classes.filterSection}>
+            <Grid container spacing={2} alignItems="center">
+              <Grid item xs={12} sm={6} md={4}>
+                <FormControl fullWidth variant="outlined">
+                  <InputLabel id="filter-type-label">Tipo de Filtro</InputLabel>
+                  <Select
+                    labelId="filter-type-label"
+                    value={filterType}
+                    onChange={(e) => handleChangeFilterType(e.target.value)}
+                    label="Tipo de Filtro"
+                  >
+                    <MenuItem value={1}>Filtro por Data</MenuItem>
+                    <MenuItem value={2}>Filtro por Período</MenuItem>
+                  </Select>
+                </FormControl>
+              </Grid>
+
+              {renderFilters()}
+
+              <Grid item xs={12} sm={6} md={4}>
+                <Button
+                  fullWidth
+                  variant="contained"
+                  color="primary"
+                  onClick={fetchData}
+                  disabled={loading}
+                  size="large"
+                >
+                  Filtrar
+                </Button>
+              </Grid>
+            </Grid>
+          </Paper>
+        </Grid>
+
+        {/* Attendants Status */}
+        {attendants.length > 0 && (
+          <Grid item xs={12}>
+            <TableAttendantsStatus attendants={attendants} loading={loading} />
+          </Grid>
+        )}
+
+        {/* Charts Section */}
+        <Grid item xs={12}>
+          <Paper className={classes.fixedHeightPaper}>
+            <ChatsUser />
+          </Paper>
+        </Grid>
+
+        <Grid item xs={12}>
+          <Paper className={classes.fixedHeightPaper}>
+            <ChartsDate />
+          </Paper>
+        </Grid>
+
+        <ChartsAppointmentsAtendent />
+        <ChartsRushHour />
+        <ChartsDepartamentRatings />
+      </Grid>
+    </Container>
   );
 };
 

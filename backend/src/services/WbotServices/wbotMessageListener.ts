@@ -1,62 +1,92 @@
-import { join } from "path";
-import { promisify } from "util";
-import { writeFile } from "fs";
 import * as Sentry from "@sentry/node";
-import { isNil, isNull, head } from "lodash";
+import { writeFile } from "fs";
+import { head, isNil } from "lodash";
+import path, { join } from "path";
+import { promisify } from "util";
+
+import { getJidFromMessage, getLidFromMessage, map_msg } from "../../utils/global";
 
 import {
-  Chat,
-  WASocket,
-  downloadContentFromMessage,
+  downloadMediaMessage,
   extractMessageContent,
   getContentType,
   jidNormalizedUser,
-  MediaType,
   MessageUpsertType,
   proto,
   WAMessage,
-  BinaryNode,
   WAMessageStubType,
   WAMessageUpdate,
-  } from "@whiskeysockets/baileys";
+  delay,
+  Chat,
+  WASocket,
+} from "baileys";
 import Contact from "../../models/Contact";
-import Ticket from "../../models/Ticket";
 import Message from "../../models/Message";
-import bdTemp from "./Tmp"
+import Ticket from "../../models/Ticket";
+import { Mutex } from "async-mutex";
 
-import { getIO } from "../../libs/socket";
-import CreateMessageService from "../MessageServices/CreateMessageService";
-import { logger } from "../../utils/logger";
-import CreateOrUpdateContactService from "../ContactServices/CreateOrUpdateContactService";
-import FindOrCreateTicketService from "../TicketServices/FindOrCreateTicketService";
-import ShowWhatsAppService from "../WhatsappService/ShowWhatsAppService";
-import UpdateTicketService from "../TicketServices/UpdateTicketService";
-import formatBody from "../../helpers/Mustache";
-import { Store } from "../../libs/store";
-import TicketTraking from "../../models/TicketTraking";
-import UserRating from "../../models/UserRating";
-import SendWhatsAppMessage from "./SendWhatsAppMessage";
+import {
+  AudioConfig,
+  SpeechConfig,
+  SpeechSynthesizer
+} from "microsoft-cognitiveservices-speech-sdk";
 import moment from "moment";
-import Queue from "../../models/Queue";
-import QueueOption from "../../models/QueueOption";
-import FindOrCreateATicketTrakingService from "../TicketServices/FindOrCreateATicketTrakingService";
-import VerifyCurrentSchedule from "../CompanyService/VerifyCurrentSchedule";
-import Campaign from "../../models/Campaign";
-import CampaignShipping from "../../models/CampaignShipping";
+import { ChatCompletionRequestMessage, Configuration, OpenAIApi } from "openai";
 import { Op } from "sequelize";
-import { campaignQueue, parseToMilliseconds, randomValue } from "../../queues";
-import User from "../../models/User";
-import Setting from "../../models/Setting";
-import { cacheLayer } from "../../libs/cache";
-import { provider } from "./providers";
 import { debounce } from "../../helpers/Debounce";
+import formatBody from "../../helpers/Mustache";
+import ffmpeg from "fluent-ffmpeg";
+import { cacheLayer } from "../../libs/cache";
+import { getIO } from "../../libs/socket";
+import { Store } from "../../libs/store";
+import MarkDeleteWhatsAppMessage from "./MarkDeleteWhatsAppMessage";
+import Campaign from "../../models/Campaign";
+import * as MessageUtils from "./wbotGetMessageFromType";
+import CampaignShipping from "../../models/CampaignShipping";
+import Queue from "../../models/Queue";
+import QueueIntegrations from "../../models/QueueIntegrations";
+import QueueOption from "../../models/QueueOption";
+import Setting from "../../models/Setting";
+import TicketTraking from "../../models/TicketTraking";
+import User from "../../models/User";
+import UserRating from "../../models/UserRating";
+import { campaignQueue, parseToMilliseconds, randomValue } from "../../queues";
+import { logger } from "../../utils/logger";
+import VerifyCurrentSchedule from "../CompanyService/VerifyCurrentSchedule";
+import CreateOrUpdateContactService from "../ContactServices/CreateOrUpdateContactService";
+import CreateMessageService from "../MessageServices/CreateMessageService";
+import ShowQueueIntegrationService from "../QueueIntegrationServices/ShowQueueIntegrationService";
+import FindOrCreateATicketTrakingService from "../TicketServices/FindOrCreateATicketTrakingService";
+import FindOrCreateTicketService from "../TicketServices/FindOrCreateTicketService";
+import UpdateTicketService from "../TicketServices/UpdateTicketService";
+import typebotListener from "../TypebotServices/typebotListener";
+import ShowWhatsAppService from "../WhatsappService/ShowWhatsAppService";
+import { provider } from "./providers";
+import { SimpleObjectCache } from "../../helpers/simpleObjectCache";
+import SendWhatsAppMessage from "./SendWhatsAppMessage";
+import { getMessageOptions } from "./SendWhatsAppMedia";
+
+import { addMsgAckJob } from "./BullAckService";
+import { CreateOrUpdateBaileysChatService } from "../BaileysChatServices/CreateOrUpdateBaileysChatService";
+
+import ffmpegPath from 'ffmpeg-static';
+ffmpeg.setFfmpegPath(ffmpegPath);
+
+const request = require("request");
 
 const fs = require('fs')
 
 type Session = WASocket & {
   id?: number;
   store?: Store;
+  lidMappingStore?: any; // LIDMappingStore da v7.0.0-rc.2
 };
+
+interface SessionOpenAi extends OpenAIApi {
+  id?: number;
+}
+
+const sessionsOpenAi: SessionOpenAi[] = [];
 
 interface ImessageUpsert {
   messages: proto.IWebMessageInfo[];
@@ -66,6 +96,8 @@ interface ImessageUpsert {
 interface IMe {
   name: string;
   id: string;
+  lid?: string;
+  // originalJid?: string;
 }
 
 interface IMessage {
@@ -73,11 +105,104 @@ interface IMessage {
   isLatest: boolean;
 }
 
+const MESSAGE_CACHE_TTL = 300;
+
 export const isNumeric = (value: string) => /^-?\d+$/.test(value);
 
 const writeFileAsync = promisify(writeFile);
 
-const getTypeMessage = (msg: proto.IWebMessageInfo): string => {
+const wbotMutex = new Mutex();
+
+const groupContactCache = new SimpleObjectCache(1000 * 30, logger);
+
+// Função para normalizar JID removendo sufixos
+const normalizeJid = (jid: string): string => {
+  if (!jid) return '';
+  return jid.replace(/@[^.]+\.whatsapp\.net$/, '@s.whatsapp.net');
+};
+
+// Função para unificar contatos duplicados
+const unifyDuplicateContacts = async (companyId: number): Promise<void> => {
+  try {
+    const contacts = await Contact.findAll({
+      where: { companyId },
+      order: [['createdAt', 'ASC']]
+    });
+    
+    const jidMap = new Map<string, Contact>();
+    
+    for (const contact of contacts) {
+      const normalizedJid = normalizeJid(contact.number);
+      
+      if (jidMap.has(normalizedJid)) {
+        // Unificar com contato existente
+        const existingContact = jidMap.get(normalizedJid)!;
+        
+        // Atualizar tickets para usar o contato principal
+        await Ticket.update(
+          { contactId: existingContact.id },
+          { where: { contactId: contact.id, companyId } }
+        );
+        
+        // Atualizar mensagens para usar o contato principal
+        await Message.update(
+          { contactId: existingContact.id },
+          { where: { contactId: contact.id, companyId } }
+        );
+        
+        // Deletar contato duplicado
+        await contact.destroy();
+        
+        logger.info(`Contato duplicado unificado: ${contact.number} -> ${existingContact.number}`);
+      } else {
+        jidMap.set(normalizedJid, contact);
+      }
+    }
+  } catch (error) {
+    logger.error(`Erro ao unificar contatos duplicados: ${error}`);
+    Sentry.captureException(error);
+  }
+};
+
+const multVecardGet = function (param: any) {
+  let output = " "
+
+  let name = param.split("\n")[2].replace(";;;", "\n").replace('N:', "").replace(";", "").replace(";", " ").replace(";;", " ").replace("\n", "")
+  let inicio = param.split("\n")[4].indexOf('=')
+  let fim = param.split("\n")[4].indexOf(':')
+  let contact = param.split("\n")[4].substring(inicio + 1, fim).replace(";", "")
+  let contactSemWhats = param.split("\n")[4].replace("item1.TEL:", "")
+
+  if (contact != "item1.TEL") {
+    output = output + name + ": 📞" + contact + "" + "\n"
+  } else
+    output = output + name + ": 📞" + contactSemWhats + "" + "\n"
+  return output
+}
+
+const contactsArrayMessageGet = (msg: any,) => {
+  let contactsArray = msg.message?.contactsArrayMessage?.contacts
+  let vcardMulti = contactsArray.map(function (item, indice) {
+    return item.vcard;
+  });
+
+  let bodymessage = ``
+  vcardMulti.forEach(function (vcard, indice) {
+    bodymessage += vcard + "\n\n" + ""
+  })
+
+  let contacts = bodymessage.split("BEGIN:")
+
+  contacts.shift()
+  let finalContacts = ""
+  for (let contact of contacts) {
+    finalContacts = finalContacts + multVecardGet(contact)
+  }
+
+  return finalContacts
+}
+
+export const getTypeMessage = (msg: proto.IWebMessageInfo): string => {
   return getContentType(msg.message);
 };
 
@@ -314,29 +439,31 @@ export const getBodyMessage = (msg: proto.IWebMessageInfo): string | null => {
 
     const types = {
       conversation: msg?.message?.conversation,
+      editedMessage: msg?.message?.editedMessage?.message?.protocolMessage?.editedMessage?.conversation,
       imageMessage: msg.message?.imageMessage?.caption,
-      videoMessage: msg.message.videoMessage?.caption,
-      extendedTextMessage: msg.message.extendedTextMessage?.text,
-      buttonsResponseMessage: msg.message.buttonsResponseMessage?.selectedButtonId,
+      videoMessage: msg.message?.videoMessage?.caption,
+      extendedTextMessage: msg.message?.extendedTextMessage?.text,
+      buttonsResponseMessage: msg.message?.buttonsResponseMessage?.selectedButtonId,
       templateButtonReplyMessage: msg.message?.templateButtonReplyMessage?.selectedId,
-      messageContextInfo: msg.message.buttonsResponseMessage?.selectedButtonId || msg.message.listResponseMessage?.title,
-      buttonsMessage: getBodyButton(msg) || msg.message.listResponseMessage?.singleSelectReply?.selectedRowId,
+      messageContextInfo: msg.message?.buttonsResponseMessage?.selectedButtonId || msg.message?.listResponseMessage?.title,
+      buttonsMessage: getBodyButton(msg) || msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId,
       viewOnceMessage: getBodyButton(msg) || msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId,
       stickerMessage: "sticker",
+      reactionMessage: MessageUtils.getReactionMessage(msg) || "reaction",
       contactMessage: msg.message?.contactMessage?.vcard,
-      contactsArrayMessage: "varios contatos",
+      contactsArrayMessage: (msg.message?.contactsArrayMessage?.contacts) && contactsArrayMessageGet(msg),
       //locationMessage: `Latitude: ${msg.message.locationMessage?.degreesLatitude} - Longitude: ${msg.message.locationMessage?.degreesLongitude}`,
       locationMessage: msgLocation(
         msg.message?.locationMessage?.jpegThumbnail,
         msg.message?.locationMessage?.degreesLatitude,
         msg.message?.locationMessage?.degreesLongitude
       ),
-      liveLocationMessage: `Latitude: ${msg.message.liveLocationMessage?.degreesLatitude} - Longitude: ${msg.message.liveLocationMessage?.degreesLongitude}`,
+      liveLocationMessage: `Latitude: ${msg.message?.liveLocationMessage?.degreesLatitude} - Longitude: ${msg.message?.liveLocationMessage?.degreesLongitude}`,
       documentMessage: msg.message?.documentMessage?.title,
+      documentWithCaptionMessage: msg.message?.documentWithCaptionMessage?.message?.documentMessage?.caption,
       audioMessage: "Áudio",
-      listMessage: getBodyButton(msg) || msg.message.listResponseMessage?.title,
+      listMessage: getBodyButton(msg) || msg.message?.listResponseMessage?.title,
       listResponseMessage: msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId,
-      reactionMessage: msg.message.reactionMessage?.text || "reaction",
     };
 
     const objKey = Object.keys(types).find(key => key === type);
@@ -381,16 +508,19 @@ export const getQuotedMessage = (msg: proto.IWebMessageInfo): any => {
 export const getQuotedMessageId = (msg: proto.IWebMessageInfo) => {
   const body = extractMessageContent(msg.message)[
     Object.keys(msg?.message).values().next().value
-  ];
+    ];
+  let reaction = msg?.message?.reactionMessage
+    ? msg?.message?.reactionMessage?.key?.id
+    : "";
 
-  return body?.contextInfo?.stanzaId;
+  return reaction ? reaction : body?.contextInfo?.stanzaId;
 };
 
 const getMeSocket = (wbot: Session): IMe => {
   return {
     id: jidNormalizedUser((wbot as WASocket).user.id),
     name: (wbot as WASocket).user.name
-    };
+  }
 };
 
 const getSenderMessage = (
@@ -401,102 +531,101 @@ const getSenderMessage = (
   if (msg.key.fromMe) return me.id;
 
   const senderId = msg.participant || msg.key.participant || msg.key.remoteJid || undefined;
+  console.log('senderId:::::', senderId)
 
   return senderId && jidNormalizedUser(senderId);
 };
 
 const getContactMessage = async (msg: proto.IWebMessageInfo, wbot: Session) => {
-  const isGroup = msg.key.remoteJid.includes("g.us");
-  const rawNumber = msg.key.remoteJid.replace(/\D/g, "");
-  return isGroup
-    ? {
-      id: getSenderMessage(msg, wbot),
-      name: msg.pushName
+  try {
+    const isGroup = msg.key.remoteJid.includes("g.us");
+
+    // Obter JID e LID usando as funções seguras do global.ts
+    const jid = await getJidFromMessage(msg, wbot);
+    const lid = await getLidFromMessage(msg, wbot);
+
+    // Validação dos dados obtidos
+    if (!jid || typeof jid !== 'string') {
+      throw new Error('JID inválido obtido da mensagem');
     }
-    : {
-      id: msg.key.remoteJid,
-      name: msg.key.fromMe ? rawNumber : msg.pushName
-    };
+
+    const rawNumber = jid.replace(/\D/g, "");
+
+    // Log para debug (pode ser removido em produção)
+    console.log('DEBUG - jid:', jid);
+    console.log('DEBUG - lid:', lid);
+    console.log('DEBUG - isGroup:', isGroup);
+
+    if (isGroup) {
+      // Para grupos, usar getSenderMessage que já está validado
+      const senderId = getSenderMessage(msg, wbot);
+      return {
+        id: senderId,
+        name: msg.pushName,
+        lid: null // Grupos não usam LID
+      };
+    } else {
+      // Para contatos individuais, usar JID e LID apropriadamente
+      return {
+        id: jid,
+        name: msg.key.fromMe ? rawNumber : (msg.pushName || rawNumber),
+        lid: lid || null
+      };
+    }
+  } catch (error) {
+    logger.error(`Erro em getContactMessage: ${error instanceof Error ? error.message : 'Erro desconhecido'}`);
+    throw new Error('Falha ao processar contato da mensagem');
+  }
 };
 
 const downloadMedia = async (msg: proto.IWebMessageInfo) => {
-  const mineType =
 
+  let buffer
+  try {
+    // Type assertion para garantir compatibilidade
+    buffer = await downloadMediaMessage(
+      msg as proto.IWebMessageInfo & { key: proto.IMessageKey },
+      'buffer',
+      {}
+    )
+  } catch (err) {
+
+
+    console.error('Erro ao baixar mídia:', err);
+
+    // Trate o erro de acordo com as suas necessidades
+  }
+
+  let filename = msg.message?.documentMessage?.fileName || "";
+
+  const mineType =
     msg.message?.imageMessage ||
     msg.message?.audioMessage ||
     msg.message?.videoMessage ||
     msg.message?.stickerMessage ||
     msg.message?.documentMessage ||
-    msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage;
+    msg.message?.documentWithCaptionMessage?.message?.documentMessage ||
+    msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage ||
+    msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.videoMessage;
 
-  const messageType = msg.message?.documentMessage
-
-    ? "document"
-    : mineType.mimetype.split("/")[0].replace("application", "document")
-      ? (mineType.mimetype
-        .split("/")[0]
-        .replace("application", "document") as MediaType)
-      : (mineType.mimetype.split("/")[0] as MediaType);
-
-  let stream;
-  let contDownload = 0;
-
-  while (contDownload < 10 && !stream) {
-    try {
-      stream = await downloadContentFromMessage(
-        msg.message.audioMessage ||
-        msg.message.videoMessage ||
-        msg.message.documentMessage ||
-        msg.message.imageMessage ||
-        msg.message.stickerMessage ||
-        msg.message.extendedTextMessage?.contextInfo.quotedMessage.imageMessage ||
-        msg.message?.buttonsMessage?.imageMessage ||
-        msg.message?.templateMessage?.fourRowTemplate?.imageMessage ||
-        msg.message?.templateMessage?.hydratedTemplate?.imageMessage ||
-        msg.message?.templateMessage?.hydratedFourRowTemplate?.imageMessage ||
-        msg.message?.interactiveMessage?.header?.imageMessage,
-        messageType
-      );
-    } catch (error) {
-      contDownload++;
-      await new Promise(resolve =>
-        setTimeout(resolve, 1000 * contDownload * 2)
-      );
-      logger.warn(
-        `>>>> erro ${contDownload} de baixar o arquivo ${msg?.key.id}`
-      );
-    }
-  }
-
-
-  let buffer = Buffer.from([]);
-  // eslint-disable-next-line no-restricted-syntax
-  try {
-    for await (const chunk of stream) {
-      buffer = Buffer.concat([buffer, chunk]);
-    }
-  } catch (error) {
-    return { data: "error", mimetype: "", filename: "" };
-  }
-
-  if (!buffer) {
-    Sentry.setExtra("ERR_WAPP_DOWNLOAD_MEDIA", { msg });
-    Sentry.captureException(new Error("ERR_WAPP_DOWNLOAD_MEDIA"));
-    throw new Error("ERR_WAPP_DOWNLOAD_MEDIA");
-  }
-  let filename = msg.message?.documentMessage?.fileName || "";
+  if (!mineType)
+    console.log(msg)
 
   if (!filename) {
     const ext = mineType.mimetype.split("/")[1].split(";")[0];
     filename = `${new Date().getTime()}.${ext}`;
+  } else {
+    filename = `${new Date().getTime()}_${filename}`;
   }
+
   const media = {
     data: buffer,
     mimetype: mineType.mimetype,
     filename
   };
+
   return media;
-};
+}
 
 
 const verifyContact = async (
@@ -514,15 +643,17 @@ const verifyContact = async (
 
   const contactData = {
     name: msgContact?.name || msgContact.id.replace(/\D/g, ""),
-    number: msgContact.id.replace(/\D/g, ""),
+    number: msgContact.id.split("@")[0],
+    lid: (msgContact as any)?.lid,
     profilePicUrl,
     isGroup: msgContact.id.includes("g.us"),
     companyId,
+    whatsappId: wbot.id,
+    pushName: msgContact?.name
   };
+  console.log('contactData:::::', contactData);
 
-
-
-  const contact = CreateOrUpdateContactService(contactData);
+  const contact = await CreateOrUpdateContactService(contactData);
 
   return contact;
 };
@@ -544,6 +675,292 @@ const verifyQuotedMessage = async (
   return quotedMsg;
 };
 
+const sanitizeName = (name: string): string => {
+  let sanitized = name.split(" ")[0];
+  sanitized = sanitized.replace(/[^a-zA-Z0-9]/g, "");
+  return sanitized.substring(0, 60);
+};
+const convertTextToSpeechAndSaveToFile = (
+  text: string,
+  filename: string,
+  subscriptionKey: string,
+  serviceRegion: string,
+  voice: string = "pt-BR-FabioNeural",
+  audioToFormat: string = "mp3"
+): Promise<void> => {
+  return new Promise((resolve, reject) => {
+    const speechConfig = SpeechConfig.fromSubscription(
+      subscriptionKey,
+      serviceRegion
+    );
+    speechConfig.speechSynthesisVoiceName = voice;
+    const audioConfig = AudioConfig.fromAudioFileOutput(`${filename}.wav`);
+    const synthesizer = new SpeechSynthesizer(speechConfig, audioConfig);
+    synthesizer.speakTextAsync(
+      text,
+      result => {
+        if (result) {
+          convertWavToAnotherFormat(
+            `${filename}.wav`,
+            `${filename}.${audioToFormat}`,
+            audioToFormat
+          )
+            .then(output => {
+              resolve();
+            })
+            .catch(error => {
+              console.error(error);
+              reject(error);
+            });
+        } else {
+          reject(new Error("No result from synthesizer"));
+        }
+        synthesizer.close();
+      },
+      error => {
+        console.error(`Error: ${error}`);
+        synthesizer.close();
+        reject(error);
+      }
+    );
+  });
+};
+
+const convertWavToAnotherFormat = (
+  inputPath: string,
+  outputPath: string,
+  toFormat: string
+) => {
+  return new Promise((resolve, reject) => {
+    ffmpeg()
+      .input(inputPath)
+      .toFormat(toFormat)
+      .on("end", () => resolve(outputPath))
+      .on("error", (err: { message: any }) =>
+        reject(new Error(`Error converting file: ${err.message}`))
+      )
+      .save(outputPath);
+  });
+};
+
+const deleteFileSync = (path: string): void => {
+  try {
+    fs.unlinkSync(path);
+  } catch (error) {
+    console.error("Erro ao deletar o arquivo:", error);
+  }
+};
+
+const keepOnlySpecifiedChars = (str: string) => {
+  return str.replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚâêîôûÂÊÎÔÛãõÃÕçÇ!?.,;:\s]/g, "");
+};
+const handleOpenAi = async (
+  msg: proto.IWebMessageInfo,
+  wbot: Session,
+  ticket: Ticket,
+  contact: Contact,
+  mediaSent: Message | undefined
+): Promise<void> => {
+  const bodyMessage = getBodyMessage(msg);
+
+  if (!bodyMessage) return;
+
+
+  let { prompt } = await ShowWhatsAppService(wbot.id, ticket.companyId);
+
+
+  if (!prompt && !isNil(ticket?.queue?.prompt)) {
+    prompt = ticket.queue.prompt;
+  }
+
+  if (!prompt) return;
+
+  if (msg.messageStubType) return;
+
+  const publicFolder: string = path.resolve(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "public"
+  );
+
+  let openai: SessionOpenAi;
+  const openAiIndex = sessionsOpenAi.findIndex(s => s.id === wbot.id);
+
+
+  if (openAiIndex === -1) {
+    const configuration = new Configuration({
+      apiKey: prompt.apiKey
+    });
+    openai = new OpenAIApi(configuration);
+    openai.id = wbot.id;
+    sessionsOpenAi.push(openai);
+  } else {
+    openai = sessionsOpenAi[openAiIndex];
+  }
+
+  const messages = await Message.findAll({
+    where: { ticketId: ticket.id },
+    order: [["createdAt", "ASC"]],
+    limit: prompt.maxMessages
+  });
+
+  const promptSystem = `Nas respostas utilize o nome ${sanitizeName(
+    contact.name || "Amigo(a)"
+  )} para identificar o cliente.\nSua resposta deve usar no máximo ${prompt.maxTokens
+    } tokens e cuide para não truncar o final.\nSempre que possível, mencione o nome dele para ser mais personalizado o atendimento e mais educado. Quando a resposta requer uma transferência para o setor de atendimento, comece sua resposta com 'Ação: Transferir para o setor de atendimento'.\n
+  ${prompt.prompt}\n`;
+
+  let messagesOpenAi: ChatCompletionRequestMessage[] = [];
+
+  if (msg.message?.conversation || msg.message?.extendedTextMessage?.text) {
+    messagesOpenAi = [];
+    messagesOpenAi.push({ role: "system", content: promptSystem });
+    for (
+      let i = 0;
+      i < Math.min(prompt.maxMessages, messages.length);
+      i++
+    ) {
+      const message = messages[i];
+      if (message.mediaType === "chat") {
+        if (message.fromMe) {
+          messagesOpenAi.push({ role: "assistant", content: message.body });
+        } else {
+          messagesOpenAi.push({ role: "user", content: message.body });
+        }
+      }
+    }
+    messagesOpenAi.push({ role: "user", content: bodyMessage! });
+
+    const chat = await openai.createChatCompletion({
+      model: "gpt-3.5-turbo-1106",
+      messages: messagesOpenAi,
+      max_tokens: prompt.maxTokens,
+      temperature: prompt.temperature
+    });
+
+    let response = chat.data.choices[0].message?.content;
+
+    if (response?.includes("Ação: Transferir para o setor de atendimento")) {
+      await transferQueue(prompt.queueId, ticket, contact);
+      response = response
+        .replace("Ação: Transferir para o setor de atendimento", "")
+        .trim();
+    }
+
+    if (prompt.voice === "texto") {
+      const sentMessage = await wbot.sendMessage(msg.key.remoteJid!, {
+        text: response!
+      });
+      await verifyMessage(sentMessage!, ticket, contact);
+    } else {
+      const fileNameWithOutExtension = `${ticket.id}_${Date.now()}`;
+      convertTextToSpeechAndSaveToFile(
+        keepOnlySpecifiedChars(response!),
+        `${publicFolder}/${fileNameWithOutExtension}`,
+        prompt.voiceKey,
+        prompt.voiceRegion,
+        prompt.voice,
+        "mp3"
+      ).then(async () => {
+        try {
+          const sendMessage = await wbot.sendMessage(msg.key.remoteJid!, {
+            audio: { url: `${publicFolder}/${fileNameWithOutExtension}.mp3` },
+            mimetype: "audio/mpeg",
+            ptt: true
+          });
+          await verifyMediaMessage(sendMessage!, ticket, contact);
+          deleteFileSync(`${publicFolder}/${fileNameWithOutExtension}.mp3`);
+          deleteFileSync(`${publicFolder}/${fileNameWithOutExtension}.wav`);
+        } catch (error) {
+          console.log(`Erro para responder com audio: ${error}`);
+        }
+      });
+    }
+  } else if (msg.message?.audioMessage) {
+    const mediaUrl = mediaSent!.mediaUrl!.split("/").pop();
+    const file = fs.createReadStream(`${publicFolder}/${mediaUrl}`) as any;
+    const transcription = await openai.createTranscription(file, "whisper-1");
+
+    messagesOpenAi = [];
+    messagesOpenAi.push({ role: "system", content: promptSystem });
+    for (
+      let i = 0;
+      i < Math.min(prompt.maxMessages, messages.length);
+      i++
+    ) {
+      const message = messages[i];
+      if (message.mediaType === "chat") {
+        if (message.fromMe) {
+          messagesOpenAi.push({ role: "assistant", content: message.body });
+        } else {
+          messagesOpenAi.push({ role: "user", content: message.body });
+        }
+      }
+    }
+    messagesOpenAi.push({ role: "user", content: transcription.data.text });
+    const chat = await openai.createChatCompletion({
+      model: "gpt-3.5-turbo-1106",
+      messages: messagesOpenAi,
+      max_tokens: prompt.maxTokens,
+      temperature: prompt.temperature
+    });
+    let response = chat.data.choices[0].message?.content;
+
+    if (response?.includes("Ação: Transferir para o setor de atendimento")) {
+      await transferQueue(prompt.queueId, ticket, contact);
+      response = response
+        .replace("Ação: Transferir para o setor de atendimento", "")
+        .trim();
+    }
+    if (prompt.voice === "texto") {
+      const sentMessage = await wbot.sendMessage(msg.key.remoteJid!, {
+        text: response!
+      });
+      await verifyMessage(sentMessage!, ticket, contact);
+    } else {
+      const fileNameWithOutExtension = `${ticket.id}_${Date.now()}`;
+      convertTextToSpeechAndSaveToFile(
+        keepOnlySpecifiedChars(response!),
+        `${publicFolder}/${fileNameWithOutExtension}`,
+        prompt.voiceKey,
+        prompt.voiceRegion,
+        prompt.voice,
+        "mp3"
+      ).then(async () => {
+        try {
+          const sendMessage = await wbot.sendMessage(msg.key.remoteJid!, {
+            audio: { url: `${publicFolder}/${fileNameWithOutExtension}.mp3` },
+            mimetype: "audio/mpeg",
+            ptt: true
+          });
+          await verifyMediaMessage(sendMessage!, ticket, contact);
+          deleteFileSync(`${publicFolder}/${fileNameWithOutExtension}.mp3`);
+          deleteFileSync(`${publicFolder}/${fileNameWithOutExtension}.wav`);
+        } catch (error) {
+          console.log(`Erro para responder com audio: ${error}`);
+        }
+      });
+    }
+  }
+  messagesOpenAi = [];
+};
+
+
+const transferQueue = async (
+  queueId: number,
+  ticket: Ticket,
+  contact: Contact
+): Promise<void> => {
+  await UpdateTicketService({
+    ticketData: { queueId: queueId, useIntegration: false, promptId: null },
+    ticketId: ticket.id,
+    companyId: ticket.companyId
+  });
+};
+
+
 const verifyMediaMessage = async (
   msg: proto.IWebMessageInfo,
   ticket: Ticket,
@@ -563,11 +980,39 @@ const verifyMediaMessage = async (
   }
 
   try {
+
+    const folder = `public/company${ticket.companyId}`;
+    if (!fs.existsSync(folder)) {
+      fs.mkdirSync(folder);
+      fs.chmodSync(folder, 0o777)
+    }
+
     await writeFileAsync(
-      join(__dirname, "..", "..", "..", "public", media.filename),
+      join(__dirname, "..", "..", "..", folder, media.filename),
       media.data,
       "base64"
     );
+
+    await new Promise<void>((resolve, reject) => {
+      if (media.filename.includes('.ogg')) {
+      ffmpeg(folder + '/' + media.filename)
+        .toFormat('mp3')
+        .save((folder + '/' + media.filename).replace('.ogg', '.mp3'))
+        .on('end', () => {
+          logger.info('Conversão concluída!');
+          resolve();
+        })
+        .on('error', (err) => {
+          logger.error('Erro durante a conversão:', err);
+          reject(err);
+        });
+      } else {
+          logger.info('Não é necessário converter o arquivo. Não é formato OGG.');
+          resolve(); // Resolve immediately since no conversion is needed.
+      }
+    });
+
+
   } catch (err) {
     Sentry.captureException(err);
     logger.error(err);
@@ -575,30 +1020,32 @@ const verifyMediaMessage = async (
 
   const body = getBodyMessage(msg);
 
+
   const messageData = {
     id: msg.key.id,
     ticketId: ticket.id,
     contactId: msg.key.fromMe ? undefined : contact.id,
-    body: body ? body : media.filename,
+    body: body ? formatBody(body, ticket.contact) : "",
     fromMe: msg.key.fromMe,
     read: msg.key.fromMe,
     mediaUrl: media.filename,
     mediaType: media.mimetype.split("/")[0],
     quotedMsgId: quotedMsg?.id,
-    ack: msg.status,
+    ack: msg.status ?? 0, 
     remoteJid: msg.key.remoteJid,
     participant: msg.key.participant,
     dataJson: JSON.stringify(msg),
   };
 
   await ticket.update({
-    lastMessage: body || media.filename,
+    lastMessage: body || "📎 Mídia",
   });
 
   const newMessage = await CreateMessageService({
     messageData,
     companyId: ticket.companyId,
   });
+
 
   if (!msg.key.fromMe && ticket.status === "closed") {
     await ticket.update({ status: "pending" });
@@ -610,13 +1057,16 @@ const verifyMediaMessage = async (
       ],
     });
 
-    io.to("closed").emit(`company-${ticket.companyId}-ticket`, {
-      action: "delete",
-      ticket,
-      ticketId: ticket.id,
-    });
+    io.to(`company-${ticket.companyId}-closed`)
+      .to(`queue-${ticket.queueId}-closed`)
+      .emit(`company-${ticket.companyId}-ticket`, {
+        action: "delete",
+        ticket,
+        ticketId: ticket.id,
+      });
 
-    io.to(ticket.status)
+    io.to(`company-${ticket.companyId}-${ticket.status}`)
+      .to(`queue-${ticket.queueId}-${ticket.status}`)
       .to(ticket.id.toString())
       .emit(`company-${ticket.companyId}-ticket`, {
         action: "update",
@@ -628,6 +1078,22 @@ const verifyMediaMessage = async (
   return newMessage;
 };
 
+function getStatus(msg, msgType) {
+
+  if (msg.status == "PENDING") {
+
+    if (msg.key.fromMe && msgType == "reactionMessage"){
+      return 3;
+    }
+
+    return 1
+  } else if (msg.status == "SERVER_ACK") {
+    return 1
+  }
+  return msg.status;
+}
+
+
 export const verifyMessage = async (
   msg: proto.IWebMessageInfo,
   ticket: Ticket,
@@ -636,25 +1102,28 @@ export const verifyMessage = async (
   const io = getIO();
   const quotedMsg = await verifyQuotedMessage(msg);
   const body = getBodyMessage(msg);
+  const isEdited = getTypeMessage(msg) == 'editedMessage';
 
   const messageData = {
-    id: msg.key.id,
+    id: isEdited ? msg?.message?.editedMessage?.message?.protocolMessage?.key?.id : msg.key.id,
     ticketId: ticket.id,
     contactId: msg.key.fromMe ? undefined : contact.id,
-    body: body,
+    body,
     fromMe: msg.key.fromMe,
     mediaType: getTypeMessage(msg),
     read: msg.key.fromMe,
     quotedMsgId: quotedMsg?.id,
-    ack: msg.status,
+    ack: msg.status || 0, // Garantir que sempre tenha um valor numérico
     remoteJid: msg.key.remoteJid,
     participant: msg.key.participant,
-    dataJson: JSON.stringify(msg)
+    dataJson: JSON.stringify(msg),
+    isEdited: isEdited,
   };
 
   await ticket.update({
     lastMessage: body
   });
+
 
   await CreateMessageService({ messageData, companyId: ticket.companyId });
 
@@ -668,14 +1137,16 @@ export const verifyMessage = async (
       ]
     });
 
-    io.to("closed").emit(`company-${ticket.companyId}-ticket`, {
-      action: "delete",
-      ticket,
-      ticketId: ticket.id
-    });
+    io.to(`company-${ticket.companyId}-closed`)
+      .to(`queue-${ticket.queueId}-closed`)
+      .emit(`company-${ticket.companyId}-ticket`, {
+        action: "delete",
+        ticket,
+        ticketId: ticket.id
+      });
 
-    io.to(ticket.status)
-      .to(ticket.id.toString())
+    io.to(`company-${ticket.companyId}-${ticket.status}`)
+      .to(`queue-${ticket.queueId}-${ticket.status}`)
       .emit(`company-${ticket.companyId}-ticket`, {
         action: "update",
         ticket,
@@ -684,7 +1155,7 @@ export const verifyMessage = async (
   }
 };
 
-const isValidMsg = (msg: proto.IWebMessageInfo): boolean => {
+export const isValidMsg = (msg: proto.IWebMessageInfo): boolean => {
   if (msg.key.remoteJid === "status@broadcast") return false;
   try {
     const msgType = getTypeMessage(msg);
@@ -695,10 +1166,12 @@ const isValidMsg = (msg: proto.IWebMessageInfo): boolean => {
     const ifType =
       msgType === "conversation" ||
       msgType === "extendedTextMessage" ||
+      msgType === "editedMessage" ||
       msgType === "audioMessage" ||
       msgType === "videoMessage" ||
       msgType === "imageMessage" ||
       msgType === "documentMessage" ||
+      msgType === "documentWithCaptionMessage" ||
       msgType === "stickerMessage" ||
       msgType === "buttonsResponseMessage" ||
       msgType === "buttonsMessage" ||
@@ -714,10 +1187,7 @@ const isValidMsg = (msg: proto.IWebMessageInfo): boolean => {
       msgType === "protocolMessage" ||
       msgType === "listResponseMessage" ||
       msgType === "listMessage" ||
-      msgType === "viewOnceMessage" ||
-      msgType === "documentWithCaptionMessage";
-
-    console.log('tipo', ifType)
+      msgType === "viewOnceMessage";
 
     if (!ifType) {
       logger.warn(`#### Nao achou o type em isValidMsg: ${msgType}
@@ -737,28 +1207,64 @@ ${JSON.stringify(msg?.message)}`);
 const Push = (msg: proto.IWebMessageInfo) => {
   return msg.pushName;
 }
-
 const verifyQueue = async (
   wbot: Session,
   msg: proto.IWebMessageInfo,
   ticket: Ticket,
-  contact: Contact
+  contact: Contact,
+  mediaSent?: Message | undefined
 ) => {
-  const { queues, greetingMessage } = await ShowWhatsAppService(
+  const companyId = ticket.companyId;
+
+  const { queues, greetingMessage, maxUseBotQueues, timeUseBotQueues } = await ShowWhatsAppService(
     wbot.id!,
     ticket.companyId
-  )
-
-
+  );
 
   if (queues.length === 1) {
+    const sendGreetingMessageOneQueues = await Setting.findOne({
+      where: {
+        key: "sendGreetingMessageOneQueues",
+        companyId: ticket.companyId
+      }
+    });
+
+    if (greetingMessage.length > 1 && sendGreetingMessageOneQueues?.value === "enabled") {
+      const body = formatBody(`${greetingMessage}`, contact);
+      await wbot.sendMessage(
+        `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+        {
+          text: body
+        }
+      );
+    }
+
     const firstQueue = head(queues);
     let chatbot = false;
+
     if (firstQueue?.options) {
       chatbot = firstQueue.options.length > 0;
     }
+
+    if (!msg.key.fromMe && !ticket.isGroup && !isNil(queues[0]?.integrationId)) {
+      const integrations = await ShowQueueIntegrationService(queues[0].integrationId, companyId);
+      await handleMessageIntegration(msg, wbot, integrations, ticket);
+      await ticket.update({
+        useIntegration: true,
+        integrationId: integrations.id
+      });
+    }
+
+    if (!msg.key.fromMe && !ticket.isGroup && !isNil(queues[0]?.promptId)) {
+      await handleOpenAi(msg, wbot, ticket, contact, mediaSent);
+      await ticket.update({
+        useIntegration: true,
+        promptId: queues[0]?.promptId
+      });
+    }
+
     await UpdateTicketService({
-      ticketData: { queueId: firstQueue?.id, chatbot },
+      ticketData: { queueId: firstQueue.id, chatbot, status: "pending" },
       ticketId: ticket.id,
       companyId: ticket.companyId,
     });
@@ -766,10 +1272,23 @@ const verifyQueue = async (
     return;
   }
 
-  const selectedOption = getBodyMessage(msg);
-  const choosenQueue = queues[+selectedOption - 1];
+  const lastMessage = await Message.findOne({
+    where: {
+      ticketId: ticket.id,
+      fromMe: true
+    },
+    order: [["createdAt", "DESC"]]
+  });
 
-  const companyId = ticket.companyId;
+  // REGRA PARA DESABILITAR O BOT PARA ALGUM CONTATO
+  if (contact.disableBot) {
+    return;
+  }
+
+  const selectedOption = getBodyMessage(msg);
+  const choosenQueue = /\*\[\s*\d+\s*\]\*\s*-\s*.*/g.test(lastMessage?.body)
+    ? queues[+selectedOption - 1]
+    : undefined;
 
   const buttonActive = await Setting.findOne({
     where: {
@@ -778,79 +1297,66 @@ const verifyQueue = async (
     }
   });
 
-
-  const botList = async () => {
-    const sectionsRows = [];
-
-    queues.forEach((queue, index) => {
-      sectionsRows.push({
-        title: queue.name,
-        rowId: `${index + 1}`
-      });
-    });
-
-    const sections = [
-      {
-        rows: sectionsRows
-      }
-    ];
-
-    const listMessage = {
-      text: formatBody(`\u200e${greetingMessage}`, contact),
-      buttonText: "Escolha uma opção",
-      sections
-    };
-
-    const sendMsg = await wbot.sendMessage(
-      `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-      listMessage
-    );
-
-    await verifyMessage(sendMsg, ticket, ticket.contact);
-  }
-
-  const botButton = async () => {
-    const buttons = [];
-    queues.forEach((queue, index) => {
-      buttons.push({
-        buttonId: `${index + 1}`,
-        buttonText: { displayText: queue.name },
-        type: 4
-      });
-    });
-
-    const buttonMessage = {
-      text: formatBody(`\u200e${greetingMessage}`, contact),
-      buttons,
-      headerType: 4
-    };
-
-    const sendMsg = await wbot.sendMessage(
-      `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-      buttonMessage
-    );
-
-    await verifyMessage(sendMsg, ticket, ticket.contact);
-  }
-
   const botText = async () => {
     let options = "";
-
     queues.forEach((queue, index) => {
       options += `*[ ${index + 1} ]* - ${queue.name}\n`;
     });
 
-
     const textMessage = {
       text: formatBody(`\u200e${greetingMessage}\n\n${options}`, contact),
     };
+    
+    let lastMsg = map_msg.get(contact.number);
+    let invalidOption = "Opção inválida, por favor, escolha uma opção válida.\n\n";
 
-    const sendMsg = await wbot.sendMessage(
-      `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-      textMessage
-    );
+    if (!lastMsg?.msg || getBodyMessage(msg).includes('#') || textMessage.text === 'concluido' || lastMsg.msg !== textMessage.text && !lastMsg.invalid_option) {
+      const sendMsg = await wbot.sendMessage(
+        `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+        textMessage
+      );
+      lastMsg ?? (lastMsg = {});
+      lastMsg.msg = textMessage.text;
+      lastMsg.invalid_option = false;
+      lastMsg.invalid_attempts = 0;
+      map_msg.set(contact.number, lastMsg);
+      await verifyMessage(sendMsg, ticket, ticket.contact);
+    } else if (lastMsg.invalid_attempts < 2) {
+      // Envia mensagem de erro + menu novamente (até 2 tentativas)
+      textMessage.text = invalidOption + textMessage.text;
+      const sendMsg = await wbot.sendMessage(
+        `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+        textMessage
+      );
+      lastMsg.invalid_attempts = (lastMsg.invalid_attempts || 0) + 1;
+      lastMsg.invalid_option = true;
+      lastMsg.msg = textMessage.text;
+      map_msg.set(contact.number, lastMsg);
+      await verifyMessage(sendMsg, ticket, ticket.contact);
+    } else {
+      // Na 3a tentativa, seleciona automaticamente a primeira fila
+      const firstQueue = head(queues);
+      let chatbot = false;
+      
+      if (firstQueue?.options) {
+        chatbot = firstQueue.options.length > 0;
+      }
 
-    await verifyMessage(sendMsg, ticket, ticket.contact);
+      await UpdateTicketService({
+        ticketData: { queueId: firstQueue.id, chatbot, status: "pending" },
+        ticketId: ticket.id,
+        companyId: ticket.companyId,
+      });
+
+      // Envia mensagem informando a seleção automática
+      const autoSelectMessage = {
+        text: formatBody(`Opção selecionada automaticamente: ${firstQueue.name}`, contact),
+      };
+      await wbot.sendMessage(
+        `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+        autoSelectMessage
+      );
+    }
   };
 
   if (choosenQueue) {
@@ -858,74 +1364,129 @@ const verifyQueue = async (
     if (choosenQueue?.options) {
       chatbot = choosenQueue.options.length > 0;
     }
+
     await UpdateTicketService({
       ticketData: { queueId: choosenQueue.id, chatbot },
       ticketId: ticket.id,
       companyId: ticket.companyId,
     });
 
-
-    /* Tratamento para envio de mensagem quando a fila está fora do expediente */
     if (choosenQueue.options.length === 0) {
       const queue = await Queue.findByPk(choosenQueue.id);
       const { schedules }: any = queue;
       const now = moment();
       const weekday = now.format("dddd").toLowerCase();
       let schedule;
+
       if (Array.isArray(schedules) && schedules.length > 0) {
-        schedule = schedules.find((s) => s.weekdayEn === weekday && s.startTime !== "" && s.startTime !== null && s.endTime !== "" && s.endTime !== null);
+        schedule = schedules.find((s) => s.weekdayEn === weekday && s.startTimeA !== "" && s.startTimeA !== null && s.endTimeB !== "" && s.endTimeB !== null);
       }
 
       if (queue.outOfHoursMessage !== null && queue.outOfHoursMessage !== "" && !isNil(schedule)) {
-        const startTime = moment(schedule.startTime, "HH:mm");
-        const endTime = moment(schedule.endTime, "HH:mm");
+        const startTimeA = moment(schedule.startTimeA, "HH:mm");
+        const endTimeA = moment(schedule.endTimeA, "HH:mm");
+        const startTimeB = schedule.startTimeB ? moment(schedule.startTimeB, "HH:mm") : null;
+        const endTimeB = schedule.endTimeB ? moment(schedule.endTimeB, "HH:mm") : null;
 
-        if (now.isBefore(startTime) || now.isAfter(endTime)) {
-          const body = formatBody(`${queue.outOfHoursMessage}\n\n*[ # ]* - Voltar ao Menu Principal`, ticket.contact);
-          const sentMessage = await wbot.sendMessage(
-            `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, {
-            text: body,
+        const isWithinBusinessHours = (now.isBetween(startTimeA, endTimeA, null, '[]') || (startTimeB && endTimeB && now.isBetween(startTimeB, endTimeB, null, '[]')));
+
+        if (!isWithinBusinessHours) {
+          if (ticket.status === "open" || ticket.status === "pendent" || ticket.status === "assigned") {
+            const body = formatBody(`\u200e${queue.outOfHoursMessage}`, ticket.contact);
+            const sentMessage = await wbot.sendMessage(
+              `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, {
+              text: body,
+            });
+            await verifyMessage(sentMessage, ticket, contact);
+
+            await UpdateTicketService({
+              ticketData: { status: "closed", queueId: null, chatbot },
+              ticketId: ticket.id,
+              companyId: ticket.companyId,
+            });
+
+            const finalizationMessage = "Seu ticket foi finalizado porque estamos *Offline* no momento.";
+            await wbot.sendMessage(
+              `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, {
+              text: finalizationMessage,
+            });
           }
-          );
-          await verifyMessage(sentMessage, ticket, contact);
-          await UpdateTicketService({
-            ticketData: { queueId: null, chatbot },
-            ticketId: ticket.id,
-            companyId: ticket.companyId,
-          });
+        } else if (ticket.status === "assigned") {
           return;
         }
       }
+    }
 
-      const body = formatBody(`\u200e${choosenQueue.greetingMessage}`, ticket.contact
-      );
+    if (!msg.key.fromMe && !ticket.isGroup && choosenQueue.integrationId) {
+      const integrations = await ShowQueueIntegrationService(choosenQueue.integrationId, companyId);
+      await handleMessageIntegration(msg, wbot, integrations, ticket);
+      await ticket.update({
+        useIntegration: true,
+        integrationId: integrations.id
+      });
+    }
+
+    if (!msg.key.fromMe && !ticket.isGroup && !isNil(choosenQueue?.promptId)) {
+      await handleOpenAi(msg, wbot, ticket, contact, mediaSent);
+      await ticket.update({
+        useIntegration: true,
+        promptId: choosenQueue?.promptId
+      });
+    }
+
+  {/* A DUPLICAÇÃO OCORRIA AQUI PLW!
+    
+    const body = formatBody(`\u200e${choosenQueue.greetingMessage}`, ticket.contact);
+    if (choosenQueue.greetingMessage) {
       const sentMessage = await wbot.sendMessage(
         `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, {
         text: body,
-      }
-      );
+      });
       await verifyMessage(sentMessage, ticket, contact);
     }
 
-  } else {
-    if (buttonActive.value === "list") {
-      return botList();
-    };
+    */}
 
-    if (buttonActive.value === "button" && queues.length <= 4) {
-      return botButton();
+        if (choosenQueue.greetingMessage) {
+        const body = formatBody(`\u200e${choosenQueue.greetingMessage}`, ticket.contact);
+        const sentMessage = await wbot.sendMessage(
+          `${contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+          { text: body }
+        );
+        await verifyMessage(sentMessage, ticket, contact);
+      }
+
+
+    if (choosenQueue.mediaPath !== null && choosenQueue.mediaPath !== "") {
+      const filePath = path.resolve("public", `company${companyId}`,choosenQueue.mediaPath);
+      const optionsMsg = await getMessageOptions(choosenQueue.mediaName, filePath, null, ticket.companyId.toString());
+      let sentMessage = await wbot.sendMessage(`${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, { ...optionsMsg });
+      await verifyMediaMessage(sentMessage, ticket, contact);
     }
+  } else {
+    if (maxUseBotQueues && maxUseBotQueues !== 0 && ticket.amountUsedBotQueues >= maxUseBotQueues) {
+      return;
+    }
+
+    const ticketTraking = await FindOrCreateATicketTrakingService({ ticketId: ticket.id, companyId });
+    let dataLimite = new Date();
+    let Agora = new Date();
+
+    if (ticketTraking.chatbotAt !== null) {
+      dataLimite.setMinutes(ticketTraking.chatbotAt.getMinutes() + (Number(timeUseBotQueues)));
+
+      if (ticketTraking.chatbotAt !== null && Agora < dataLimite && timeUseBotQueues !== "0" && ticket.amountUsedBotQueues !== 0) {
+        return;
+      }
+    }
+    await ticketTraking.update({
+      chatbotAt: null
+    });
 
     if (buttonActive.value === "text") {
       return botText();
     }
-
-    if (buttonActive.value === "button" && queues.length > 4) {
-      return botText();
-    }
-
   }
-
 };
 
 
@@ -942,94 +1503,91 @@ export const verifyRating = (ticketTraking: TicketTraking) => {
 };
 
 export const handleRating = async (
-  msg: WAMessage,
+  rate: number,
   ticket: Ticket,
-  ticketTraking: TicketTraking
+  ticketTraking: TicketTraking,
+  contact: Contact
 ) => {
   const io = getIO();
-  let rate: number | null = null;
 
-  if (msg?.message?.conversation) {
-    rate = +msg.message?.conversation || null;
+  const { complationMessage } = await ShowWhatsAppService(
+    ticket.whatsappId,
+    ticket.companyId
+  );
+
+  let finalRate = rate;
+
+  if (rate < 1) {
+    finalRate = 1;
+  }
+  if (rate > 5) {
+    finalRate = 5;
   }
 
-  if (!Number.isNaN(rate) && Number.isInteger(rate) && !isNull(rate)) {
-    const { complationMessage } = await ShowWhatsAppService(
-      ticket.whatsappId,
-      ticket.companyId
-    );
+  await UserRating.create({
+    ticketId: ticketTraking.ticketId,
+    companyId: ticketTraking.companyId,
+    userId: ticketTraking.userId,
+    rate: finalRate,
+  });
 
-    let finalRate = rate;
-
-    if (rate < 1) {
-      finalRate = 1;
-    }
-    if (rate > 5) {
-      finalRate = 5;
-    }
-
-    await UserRating.create({
-      ticketId: ticketTraking.ticketId,
-      companyId: ticketTraking.companyId,
-      userId: ticketTraking.userId,
-      rate: finalRate,
-    });
+  if (complationMessage) {
     const body = formatBody(`\u200e${complationMessage}`, ticket.contact);
-    await SendWhatsAppMessage({ body, ticket });
+    const msg = await SendWhatsAppMessage({ body, ticket });
+    await verifyMessage(msg, ticket, contact);
+  }
 
-    await ticketTraking.update({
-      finishedAt: moment().toDate(),
-      rated: true,
-    });
+  await ticketTraking.update({
+    finishedAt: moment().toDate(),
+    rated: true,
+  });
 
-    await ticket.update({
-      queueId: null,
-      chatbot: null,
-      queueOptionId: null,
-      userId: null,
-      status: "closed",
-    });
+  // Manter a fila no ticket ao fechá-lo
+  await ticket.update({
+    // Remover esses campos, já que queremos manter a fila
+    queueOptionId: null,
+    userId: null,
+    status: "closed", 
+    // Não removemos queueId, pois a fila deve ser mantida
+  });
 
-    io.to("open").emit(`company-${ticket.companyId}-ticket`, {
+  io.to(`company-${ticket.companyId}-open`)
+    .to(`queue-${ticket.queueId}-open`)
+    .emit(`company-${ticket.companyId}-ticket`, {
       action: "delete",
       ticket,
       ticketId: ticket.id,
     });
 
-    io.to(ticket.status)
-      .to(ticket.id.toString())
-      .emit(`company-${ticket.companyId}-ticket`, {
-        action: "update",
-        ticket,
-        ticketId: ticket.id,
-      });
-
-  }
-
+  io.to(`company-${ticket.companyId}-${ticket.status}`)
+    .to(`queue-${ticket.queueId}-${ticket.status}`)
+    .to(ticket.id.toString())
+    .emit(`company-${ticket.companyId}-ticket`, {
+      action: "update",
+      ticket,
+      ticketId: ticket.id,
+    });
 };
 
-const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, dontReadTheFirstQuestion: boolean = false) => {
 
-
-
+const handleChartbot = async (ticket: Ticket, msg: proto.IWebMessageInfo, wbot: Session, dontReadTheFirstQuestion = false) => {
   const queue = await Queue.findByPk(ticket.queueId, {
     include: [
       {
         model: QueueOption,
         as: "options",
         where: { parentId: null },
-        order: [
-          ["option", "ASC"],
-          ["createdAt", "ASC"],
-        ],
       },
     ],
+    order: [
+      ["options", "option", "ASC"],
+    ]
   });
 
 
 
-
   const messageBody = getBodyMessage(msg);
+
 
   if (messageBody == "#") {
     // voltar para o menu inicial
@@ -1039,12 +1597,14 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
   }
 
   // voltar para o menu anterior
-  if (!isNil(queue) && !isNil(ticket.queueOptionId) && messageBody == "#") {
+  if (!isNil(queue) && !isNil(ticket.queueOptionId) && messageBody == "0") {
     const option = await QueueOption.findByPk(ticket.queueOptionId);
     await ticket.update({ queueOptionId: option?.parentId });
 
     // escolheu uma opção
   } else if (!isNil(queue) && !isNil(ticket.queueOptionId)) {
+
+
     const count = await QueueOption.count({
       where: { parentId: ticket.queueOptionId },
     });
@@ -1077,6 +1637,7 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
 
   if (!isNil(queue) && isNil(ticket.queueOptionId)) {
 
+
     const queueOptions = await QueueOption.findAll({
       where: { queueId: ticket.queueId, parentId: null },
       order: [
@@ -1094,38 +1655,36 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
       }
     });
 
-    const botList = async () => {
-      const sectionsRows = [];
+    // const botList = async () => {
+    // const sectionsRows = [];
 
-      queueOptions.forEach((option, i) => {
-        sectionsRows.push({
-          title: option.title,
-          rowId: `${option.option}`
-        });
-      });
-      sectionsRows.push({
-        title: "Voltar Menu Inicial",
-        rowId: `#`
-      });
-      const sections = [
-        {
-          rows: sectionsRows
-        }
-      ];
+    // queues.forEach((queue, index) => {
+    //   sectionsRows.push({
+    //     title: queue.name,
+    //     rowId: `${index + 1}`
+    //   });
+    // });
 
-      const listMessage = {
-        text: formatBody(`\u200e${queue.greetingMessage}`, ticket.contact),
-        buttonText: "Escolha uma opção",
-        sections
-      };
+    // const sections = [
+    //   {
+    //     rows: sectionsRows
+    //   }
+    // ];
 
-      const sendMsg = await wbot.sendMessage(
-        `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-        listMessage
-      );
 
-      await verifyMessage(sendMsg, ticket, ticket.contact);
-    }
+    //   const listMessage = {
+    //     text: formatBody(`\u200e${queue.greetingMessage}`, ticket.contact),
+    //     buttonText: "Escolha uma opção",
+    //     sections
+    //   };
+
+    //   const sendMsg = await wbot.sendMessage(
+    //     `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+    //     listMessage
+    //   );
+
+    //   await verifyMessage(sendMsg, ticket, ticket.contact);
+    // }
 
     const botButton = async () => {
       const buttons = [];
@@ -1138,7 +1697,7 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
       });
       buttons.push({
         buttonId: `#`,
-        buttonText: { displayText: "Voltar Menu Inicial" },
+        buttonText: { displayText: "Menu inicial *[ 0 ]* Menu anterior" },
         type: 4
       });
 
@@ -1162,12 +1721,19 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
       queueOptions.forEach((option, i) => {
         options += `*[ ${option.option} ]* - ${option.title}\n`;
       });
-      options += `\n*[ # ]* - Voltar Menu Inicial`;
+      //options += `\n*[ 0 ]* - Menu anterior`;
+      options += `\n*[ # ]* - Menu inicial`;
 
-      const textMessage = {
-        text: formatBody(`\u200e${queue.greetingMessage}\n\n${options}`, ticket.contact),
-      };
+    // const textMessage = {
+    //  text: formatBody(`\u200e${queue.greetingMessage}\n\n${options}`, ticket.contact),
+    //};
 
+     const textMessage = {
+        text: formatBody(`\u200e${options}`, ticket.contact),
+      }; //FOI REMOVIDO O ${queue.greetingMessage} COMO NO COMENTARIO ACIMA//
+
+
+      console.log('textMessage5555555555555', textMessage)
       const sendMsg = await wbot.sendMessage(
         `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
         textMessage
@@ -1176,9 +1742,9 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
       await verifyMessage(sendMsg, ticket, ticket.contact);
     };
 
-    if (buttonActive.value === "list") {
-      return botList();
-    };
+    // if (buttonActive.value === "list") {
+    //   return botList();
+    // };
 
     if (buttonActive.value === "button" && QueueOption.length <= 4) {
       return botButton();
@@ -1200,37 +1766,41 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
         ["createdAt", "ASC"],
       ],
     });
+	
+	if (queueOptions.length === 0) {
+	const textMessage = {
+	  text: formatBody(`\u200e${currentOption.message}`, ticket.contact),
+	};
+
+	const sendMsg = await wbot.sendMessage(
+	  `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
+	  textMessage
+	);
+	
+	await verifyMessage(sendMsg, ticket, ticket.contact);
+		        if (currentOption.mediaPath !== null && currentOption.mediaPath !== "")  {
+
+              const filePath = path.resolve("public", "company" + ticket.companyId, currentOption.mediaPath);
 
 
-    if (queueOptions.length == 0) {
-      const textMessage = {
-        text: formatBody(`${currentOption.message}`, ticket.contact),
-      };
+              const optionsMsg = await getMessageOptions(currentOption.mediaName, filePath, textMessage.text, ticket.companyId.toString());
 
-      const lastMessageFromMe = await Message.findOne({
-        where: {
-          ticketId: ticket.id,
-          fromMe: true,
-          body: textMessage.text
-        },
-        order: [["createdAt", "DESC"]]
-      });
+          let sentMessage = await wbot.sendMessage(`${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, { ...optionsMsg });
 
-      if (lastMessageFromMe) {
-        return;
-      }
+          await verifyMediaMessage(sentMessage, ticket, ticket.contact);
+        }
 
-      const sendMsg = await wbot.sendMessage(
-        `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-        textMessage
-      );
+	await verifyMessage(sendMsg, ticket, ticket.contact);
+	
+	await ticket.update({
+	  queueOptionId: null,
+	  chatbot: false,
+	});
+	//console.log("Fim do chatbot. Última opção alcançada.");
+	return;
+  }
 
-      await verifyMessage(sendMsg, ticket, ticket.contact);
-
-      return
-    }
-
-    if (queueOptions.length > 1) {
+    if (queueOptions.length > -1) {
 
       const companyId = ticket.companyId;
       const buttonActive = await Setting.findOne({
@@ -1250,7 +1820,7 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
           });
         });
         sectionsRows.push({
-          title: "Voltar Menu Inicial",
+          title: "Menu inicial *[ 0 ]* Menu anterior",
           rowId: `#`
         });
         const sections = [
@@ -1284,7 +1854,7 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
         });
         buttons.push({
           buttonId: `#`,
-          buttonText: { displayText: "Voltar Menu Inicial" },
+          buttonText: { displayText: "Menu inicial *[ 0 ]* Menu anterior" },
           type: 4
         });
 
@@ -1309,18 +1879,30 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
         queueOptions.forEach((option, i) => {
           options += `*[ ${option.option} ]* - ${option.title}\n`;
         });
-        options += `\n*[ # ]* - Voltar Menu Inicial`;
-
+        options += `\n*[ 0 ]* - Menu anterior`;
+        options += `\n*[ # ]* - Menu inicial`;
         const textMessage = {
           text: formatBody(`\u200e${currentOption.message}\n\n${options}`, ticket.contact),
         };
 
+        console.log('textMessage6666666666', textMessage)
         const sendMsg = await wbot.sendMessage(
           `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
           textMessage
         );
 
         await verifyMessage(sendMsg, ticket, ticket.contact);
+		        if (currentOption.mediaPath !== null && currentOption.mediaPath !== "")  {
+
+              const filePath = path.resolve("public", "company" + ticket.companyId, currentOption.mediaPath);
+
+
+              const optionsMsg = await getMessageOptions(currentOption.mediaName, filePath, textMessage.text, ticket.companyId.toString());
+
+          let sentMessage = await wbot.sendMessage(`${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`, { ...optionsMsg });
+
+          await verifyMediaMessage(sentMessage, ticket, ticket.contact);
+        }
       };
 
       if (buttonActive.value === "list") {
@@ -1342,50 +1924,83 @@ const handleChartbot = async (ticket: Ticket, msg: WAMessage, wbot: Session, don
   }
 }
 
+export const handleMessageIntegration = async (
+  msg: proto.IWebMessageInfo,
+  wbot: Session,
+  queueIntegration: QueueIntegrations,
+  ticket: Ticket
+): Promise<void> => {
+  const msgType = getTypeMessage(msg);
+
+  if (queueIntegration.type === "n8n" || queueIntegration.type === "webhook") {
+    if (queueIntegration?.urlN8N) {
+      const options = {
+        method: "POST",
+        url: queueIntegration?.urlN8N,
+        headers: {
+          "Content-Type": "application/json"
+        },
+        json: msg
+      };
+      try {
+        request(options, function (error, response) {
+          if (error) {
+            throw new Error(error);
+          }
+          else {
+            console.log(response.body);
+          }
+        });
+      } catch (error) {
+        throw new Error(error);
+      }
+    }
+
+  } else if (queueIntegration.type === "typebot") {
+    console.log("entrou no typebot")
+    // await typebots(ticket, msg, wbot, queueIntegration);
+    await typebotListener({ ticket, msg, wbot, typebot: queueIntegration });
+
+  }
+}
+
 const handleMessage = async (
   msg: proto.IWebMessageInfo,
   wbot: Session,
   companyId: number
 ): Promise<void> => {
+  let mediaSent: Message | undefined;
+
   if (!isValidMsg(msg)) return;
   try {
     let msgContact: IMe;
     let groupContact: Contact | undefined;
+    
+    // Executar unificação de contatos duplicados periodicamente (a cada 1000 mensagens)
+    const messageCount = await Message.count({ where: { companyId } });
+    if (messageCount % 1000 === 0) {
+      await unifyDuplicateContacts(companyId);
+    }
 
     const isGroup = msg.key.remoteJid?.endsWith("@g.us");
 
     const msgIsGroupBlock = await Setting.findOne({
       where: {
         companyId,
-        key: "CheckMsgIsGroup",
-      },
+        key: "CheckMsgIsGroup"
+      }
     });
 
-    const bodyMessage = await getBodyMessage(msg);
+    const bodyMessage = getBodyMessage(msg);
     const msgType = getTypeMessage(msg);
 
-    if (msgType === "protocolMessage") return; // Tratar isso no futuro para excluir msgs se vor REVOKE
     const hasMedia =
       msg.message?.audioMessage ||
       msg.message?.imageMessage ||
       msg.message?.videoMessage ||
       msg.message?.documentMessage ||
-      msg.message.stickerMessage ||
-      msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage ||
-      msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.videoMessage ||
-      msg.message?.extendedTextMessage?.contextInfo?.quotedMessage?.audioMessage ||
-      msg?.message?.ephemeralMessage?.message?.imageMessage ||
-      msg?.message?.ephemeralMessage?.message?.audioMessage ||
-      msg?.message?.ephemeralMessage?.message?.videoMessage ||
-      msg?.message?.ephemeralMessage?.message?.documentMessage ||
-      msg?.message?.ephemeralMessage?.message?.stickerMessage ||
-      msg.message?.viewOnceMessage?.message?.imageMessage ||
-      msg.message?.viewOnceMessage?.message?.videoMessage ||
-      msg.message?.ephemeralMessage?.message?.viewOnceMessage?.message?.imageMessage ||
-      msg.message?.ephemeralMessage?.message?.viewOnceMessage?.message?.videoMessage ||
-      msg.message?.documentWithCaptionMessage?.message?.documentMessage;
-
-
+      msg.message?.documentWithCaptionMessage ||
+      msg.message.stickerMessage;
     if (msg.key.fromMe) {
       if (/\u200e/.test(bodyMessage)) return;
 
@@ -1393,81 +2008,44 @@ const handleMessage = async (
         !hasMedia &&
         msgType !== "conversation" &&
         msgType !== "extendedTextMessage" &&
-        msgType !== "vcard" &&
-        msgType !== "reactionMessage" &&
-        msgType !== "ephemeralMessage" &&
-        msgType !== "protocolMessage"
+        msgType !== "vcard"
       )
         return;
-      msgContact = await getContactMessage(msg, wbot);
-    } else {
-      msgContact = await getContactMessage(msg, wbot);
     }
+
+    msgContact = await getContactMessage(msg, wbot);
+    console.log('msgContact:::', msgContact)
 
     if (msgIsGroupBlock?.value === "enabled" && isGroup) return;
 
     if (isGroup) {
-      try {
-
-        //Verificar se bdTemp[msg.key.remoteJid] tem createdAt e se ja tem mais de 10 minutos em relação ao momento atual
-        if (bdTemp[msg.key.remoteJid] && bdTemp[msg.key.remoteJid]?.grupo?.createdAt && bdTemp[msg.key.remoteJid].grupo) {
-          const createdAt = bdTemp[msg.key.remoteJid]?.grupo.createdAt;
-          const now = new Date();
-          const diff = now.getTime() - createdAt.getTime();
-          const minutes = Math.floor(diff / 60000);
-
-          if (minutes > 10) {
-            //sleep de meio segundo para evitar bloqueio
-            await new Promise(resolve => setTimeout(resolve, 500));
-            let temp = await wbot.groupMetadata(msg.key.remoteJid);
-            temp["createdAt"] = new Date();
-            bdTemp[msg.key.remoteJid].grupo = temp
+      groupContact = await wbotMutex.runExclusive(async () => {
+        let result = groupContactCache.get(msg.key.remoteJid);
+        if (!result) {
+          const groupMetadata = await wbot.groupMetadata(msg.key.remoteJid);
+          const msgGroupContact = {
+            id: groupMetadata.id,
+            name: groupMetadata.subject,
+            lid: msgContact.lid,
           }
-        } else {
-          await new Promise(resolve => setTimeout(resolve, 500));
-          let temp = await wbot.groupMetadata(msg.key.remoteJid);
-          temp["createdAt"] = new Date();
-          bdTemp[msg.key.remoteJid] = { grupo: temp, ...bdTemp[msg.key.remoteJid] };
+          result = await verifyContact(msgGroupContact, wbot, companyId);
+          groupContactCache.set(msg.key.remoteJid, result);
         }
-
-        const grupoMeta = bdTemp[msg.key.remoteJid].grupo;
-
-        const msgGroupContact = {
-          id: grupoMeta.id,
-          name: grupoMeta.subject,
-        };
-        groupContact = await verifyContact(msgGroupContact, wbot, companyId);
-        if (bodyMessage && bodyMessage.toUpperCase() === "##KEYGROUP") {
-
-          const sentMessage = await wbot.sendMessage(
-            `${msg.key.remoteJid}`,
-            {
-              text: `Grupo id: ${grupoMeta.id} \nNome: ${grupoMeta.subject} \nQtd Participantes: ${grupoMeta.participants.length}\n \nParticipantes:\n${grupoMeta.participants.map((participant: { id: any; admin: any; }) => `${participant.id} ${participant.admin ? participant.admin : ""}`).join("\n")}`,
-            }
-          );
-        }
-        if (bodyMessage && bodyMessage.toUpperCase() === "##REAJA") {
-          const emoticons = ['🤘🏽', '💖', '👏🏻', '🙏🏻', '🤓']
-          const reactionMessage = {
-            react: {
-              text: emoticons[Math.floor(Math.random() * emoticons.length)] || '😬',
-              key: msg.key
-            }
-          }
-          const sentMessage = await wbot.sendMessage(
-            `${msg.key.remoteJid}`, reactionMessage)
-        }
-      } catch (err) {
-        console.log(err);
-        Sentry.setExtra('Error isGroup', { companyId, msg, });
-        Sentry.captureException(err);
-        logger.error(`Error isGroup: Err: ${err}`);
-        throw new Error("ERR_ISGROUP_LISTNER");
-      }
+        return result;
+      });      
     }
 
     const whatsapp = await ShowWhatsAppService(wbot.id!, companyId);
+    console.log('msgContact2:::', msgContact)
+    console.log('groupContact:::', groupContact)
     const contact = await verifyContact(msgContact, wbot, companyId);
+    
+    // Log para monitorar normalização
+    const originalJid = msgContact.id;
+    const normalizedJid = contact.number;
+    if (originalJid !== normalizedJid) {
+      logger.info(`JID normalizado: ${originalJid} -> ${normalizedJid}`);
+    }
 
     let unreadMessages = 0;
 
@@ -1490,10 +2068,12 @@ const handleMessage = async (
       },
       order: [["createdAt", "DESC"]],
     });
+    
 
-    if (unreadMessages === 0 && whatsapp.complationMessage && formatBody(whatsapp.complationMessage, contact).trim().toLowerCase() === lastMessage.body.trim().toLowerCase()) {
-        return;
+    if (unreadMessages === 0 && whatsapp.complationMessage && formatBody(whatsapp.complationMessage, contact).trim().toLowerCase() === lastMessage?.body.trim().toLowerCase()) {
+      return;
     }
+    
 
     const ticket = await FindOrCreateTicketService(contact, wbot.id!, unreadMessages, companyId, groupContact);
 
@@ -1501,9 +2081,12 @@ const handleMessage = async (
 
     await provider(ticket, msg, companyId, contact, wbot as WASocket);
 
-    // voltar para o menu inicial
-
-    if (bodyMessage == "#") {
+    //DESABILITADO INTERAÇÕES NOS GRUPOS USANDO O && !isGroup e if (isGroup || contact.disableBot)//
+	
+	// voltar para o menu inicial
+	
+    // voltar para o menu inicia
+    if (bodyMessage == "#" && !isGroup) {
       await ticket.update({
         queueOptionId: null,
         chatbot: false,
@@ -1520,13 +2103,53 @@ const handleMessage = async (
       whatsappId: whatsapp?.id
     });
 
+
     try {
-      if (!msg.key.fromMe) {
+       if (!msg.key.fromMe && !contact.isGroup) {
         /**
          * Tratamento para avaliação do atendente
          */
-        if (verifyRating(ticketTraking)) {
-          handleRating(msg, ticket, ticketTraking);
+
+        // // dev Ricardo: insistir a responder avaliação
+        // const rate_ = Number(bodyMessage);
+
+        // if (
+        //   (ticket?.lastMessage.includes("_Insatisfeito_") ||
+        //     ticket?.lastMessage.includes(
+        //       "Por favor avalie nosso atendimento."
+        //     )) &&
+        //   !isFinite(rate_)
+        // ) {
+        //   const debouncedSentMessage = debounce(
+        //     async () => {
+        //       await wbot.sendMessage(
+        //         `${ticket.contact.number}@${
+        //           ticket.isGroup ? "g.us" : "s.whatsapp.net"
+        //         }`,
+        //         {
+        //           text: "Por favor avalie nosso atendimento."
+        //         }
+        //       );
+        //     },
+        //     1000,
+        //     ticket.id
+        //   );
+        //   debouncedSentMessage();
+        //   return;
+        // }
+        // // dev Ricardo
+
+        if (
+          ticketTraking !== null &&
+          isNumeric(bodyMessage) &&
+          verifyRating(ticketTraking)
+        ) {
+          await handleRating(
+            parseFloat(bodyMessage),
+            ticket,
+            ticketTraking,
+            contact
+          );
           return;
         }
       }
@@ -1534,12 +2157,26 @@ const handleMessage = async (
       Sentry.captureException(e);
       console.log(e);
     }
+	
 
+    // Atualiza o ticket se a ultima mensagem foi enviada por mim, para que possa ser finalizado. 
+    try {
+      await ticket.update({
+        fromMe: msg.key.fromMe,
+      });
+    } catch (e) {
+      Sentry.captureException(e);
+      console.log(e);
+    }
 
     if (hasMedia) {
-      await verifyMediaMessage(msg, ticket, contact);
+      mediaSent = await verifyMediaMessage(msg, ticket, contact);
     } else {
       await verifyMessage(msg, ticket, contact);
+    }
+	
+    if (isGroup || contact.disableBot) {
+      return;
     }
 
     const currentSchedule = await VerifyCurrentSchedule(companyId);
@@ -1552,7 +2189,7 @@ const handleMessage = async (
 
 
     try {
-      if (!msg.key.fromMe && scheduleType) {
+      if (!msg.key.fromMe && scheduleType && ticket.status !== "open") {
         /**
          * Tratamento para envio de mensagem quando a empresa está fora do expediente
          */
@@ -1561,8 +2198,10 @@ const handleMessage = async (
           !isNil(currentSchedule) &&
           (!currentSchedule || currentSchedule.inActivity === false)
         ) {
-          const body = `${whatsapp.outOfHoursMessage}`;
+          const body = `\u200e ${whatsapp.outOfHoursMessage},
+            contact`;
 
+          console.log('body9341023', body)
           const debouncedSentMessage = debounce(
             async () => {
               await wbot.sendMessage(
@@ -1580,12 +2219,14 @@ const handleMessage = async (
           return;
         }
 
-
+        console.log('MSG:', bodyMessage);
         if (scheduleType.value === "queue" && ticket.queueId !== null) {
 
           /**
            * Tratamento para envio de mensagem quando a fila está fora do expediente
            */
+
+
           const queue = await Queue.findByPk(ticket.queueId);
 
           const { schedules }: any = queue;
@@ -1597,10 +2238,10 @@ const handleMessage = async (
             schedule = schedules.find(
               s =>
                 s.weekdayEn === weekday &&
-                s.startTime !== "" &&
-                s.startTime !== null &&
-                s.endTime !== "" &&
-                s.endTime !== null
+                s.startTimeA !== "" &&
+                s.startTimeA !== null &&
+                s.endTimeA !== "" &&
+                s.endTimeA !== null
             );
           }
 
@@ -1610,11 +2251,14 @@ const handleMessage = async (
             queue.outOfHoursMessage !== "" &&
             !isNil(schedule)
           ) {
-            const startTime = moment(schedule.startTime, "HH:mm");
-            const endTime = moment(schedule.endTime, "HH:mm");
+            const startTimeA = moment(schedule.startTimeA, "HH:mm");
+            const endTimeA = moment(schedule.endTimeA, "HH:mm");
+			const startTimeB = moment(schedule.startTimeB, "HH:mm");
+            const endTimeB = moment(schedule.endTimeB, "HH:mm");
 
-            if (now.isBefore(startTime) || now.isAfter(endTime)) {
-              const body = `${queue.outOfHoursMessage}`;
+            if (now.isBefore(startTimeA) || now.isAfter(endTimeA) && (now.isBefore(startTimeB) || now.isAfter(endTimeB))) {
+			  const body = queue.outOfHoursMessage;
+              console.log('body:23801', body)
               const debouncedSentMessage = debounce(
                 async () => {
                   await wbot.sendMessage(
@@ -1640,27 +2284,80 @@ const handleMessage = async (
       console.log(e);
     }
 
-    try {
-      if (!msg.key.fromMe) {
-        if (ticketTraking !== null && verifyRating(ticketTraking)) {
-          handleRating(msg, ticket, ticketTraking);
-          return;
-        }
-      }
-    } catch (e) {
-      Sentry.captureException(e);
-      console.log(e);
-    }
-
+    //openai na conexao
     if (
       !ticket.queue &&
       !isGroup &&
       !msg.key.fromMe &&
       !ticket.userId &&
-      whatsapp.queues.length >= 1
+      !isNil(whatsapp.promptId)
     ) {
-      await verifyQueue(wbot, msg, ticket, ticket.contact);
+      await handleOpenAi(msg, wbot, ticket, contact, mediaSent);
+    }
 
+    //integraçao na conexao
+    if (
+      !msg.key.fromMe &&
+      !ticket.isGroup &&
+      !ticket.queue &&
+      !ticket.user &&
+      ticket.chatbot &&
+      !isNil(whatsapp.integrationId) &&
+      !ticket.useIntegration
+    ) {
+
+      const integrations = await ShowQueueIntegrationService(whatsapp.integrationId, companyId);
+
+      await handleMessageIntegration(msg, wbot, integrations, ticket)
+
+      return
+    }
+
+    //openai na fila
+    if (
+      !isGroup &&
+      !msg.key.fromMe &&
+      !ticket.userId &&
+      !isNil(ticket.promptId) &&
+      ticket.useIntegration &&
+      ticket.queueId
+
+    ) {
+      await handleOpenAi(msg, wbot, ticket, contact, mediaSent);
+    }
+
+    if (
+      !msg.key.fromMe &&
+      !ticket.isGroup &&
+      !ticket.userId &&
+      ticket.integrationId &&
+      ticket.useIntegration &&
+      ticket.queue
+    ) {
+
+      console.log("entrou no type 1974")
+      const integrations = await ShowQueueIntegrationService(ticket.integrationId, companyId);
+
+      await handleMessageIntegration(msg, wbot, integrations, ticket)
+
+    }
+
+    if (
+      !ticket.queue &&
+      !ticket.isGroup &&
+      !msg.key.fromMe &&
+      !ticket.userId &&
+      whatsapp.queues.length >= 1 &&
+      !ticket.useIntegration
+    ) {
+
+      await verifyQueue(wbot, msg, ticket, contact);
+
+      if (ticketTraking.chatbotAt === null) {
+        await ticketTraking.update({
+          chatbotAt: moment().toDate(),
+        })
+      }
     }
 
     const dontReadTheFirstQuestion = ticket.queue === null;
@@ -1669,7 +2366,7 @@ const handleMessage = async (
 
     try {
       //Fluxo fora do expediente
-      if (!msg.key.fromMe && scheduleType && ticket.queueId !== null) {
+      if (!msg.key.fromMe && scheduleType && ticket.queueId !== null && ticket.status !== "open") {
         /**
          * Tratamento para envio de mensagem quando a fila está fora do expediente
          */
@@ -1684,10 +2381,10 @@ const handleMessage = async (
           schedule = schedules.find(
             s =>
               s.weekdayEn === weekday &&
-              s.startTime !== "" &&
-              s.startTime !== null &&
-              s.endTime !== "" &&
-              s.endTime !== null
+              s.startTimeA !== "" &&
+              s.startTimeA !== null &&
+              s.endTimeA !== "" &&
+              s.endTimeA !== null
           );
         }
 
@@ -1697,11 +2394,14 @@ const handleMessage = async (
           queue.outOfHoursMessage !== "" &&
           !isNil(schedule)
         ) {
-          const startTime = moment(schedule.startTime, "HH:mm");
-          const endTime = moment(schedule.endTime, "HH:mm");
+          const startTimeA = moment(schedule.startTimeA, "HH:mm");
+          const endTimeA = moment(schedule.endTimeA, "HH:mm");
+          const startTimeB = moment(schedule.startTimeB, "HH:mm");
+          const endTimeB = moment(schedule.endTimeB, "HH:mm");		  
 
-          if (now.isBefore(startTime) || now.isAfter(endTime)) {
+          if (now.isBefore(startTimeA) || now.isAfter(endTimeA) && (now.isBefore(startTimeB) || now.isAfter(endTimeB))) {
             const body = queue.outOfHoursMessage;
+            console.log('body158964153', body)
             const debouncedSentMessage = debounce(
               async () => {
                 await wbot.sendMessage(
@@ -1743,6 +2443,7 @@ const handleMessage = async (
 
       if (whatsapp.greetingMessage) {
 
+        console.log('whatsapp.greetingMessage', whatsapp.greetingMessage)
         const debouncedSentMessage = debounce(
           async () => {
             await wbot.sendMessage(
@@ -1780,6 +2481,7 @@ const handleMessage = async (
     logger.error(`Error handling whatsapp message: Err: ${err}`);
   }
 };
+
 
 const handleMsgAck = async (
   msg: WAMessage,
@@ -1855,22 +2557,30 @@ const verifyCampaignMessageAndCloseTicket = async (
   companyId: number
 ) => {
   const io = getIO();
-  const body = await getBodyMessage(message);
+  const body = getBodyMessage(message);
   const isCampaign = /\u200c/.test(body);
   if (message.key.fromMe && isCampaign) {
     const messageRecord = await Message.findOne({
       where: { id: message.key.id!, companyId },
     });
+
+    if (!messageRecord) return;
+
     const ticket = await Ticket.findByPk(messageRecord.ticketId);
+    if (!ticket) return;
+
     await ticket.update({ status: "closed" });
 
-    io.to("open").emit(`company-${ticket.companyId}-ticket`, {
-      action: "delete",
-      ticket,
-      ticketId: ticket.id,
-    });
+    io.to(`company-${ticket.companyId}-open`)
+      .to(`queue-${ticket.queueId}-open`)
+      .emit(`company-${ticket.companyId}-ticket`, {
+        action: "delete",
+        ticket,
+        ticketId: ticket.id,
+      });
 
-    io.to(ticket.status)
+    io.to(`company-${ticket.companyId}-${ticket.status}`)
+      .to(`queue-${ticket.queueId}-${ticket.status}`)
       .to(ticket.id.toString())
       .emit(`company-${ticket.companyId}-ticket`, {
         action: "update",
@@ -1880,7 +2590,13 @@ const verifyCampaignMessageAndCloseTicket = async (
   }
 };
 
+
 const filterMessages = (msg: WAMessage): boolean => {
+  // receiving edited message
+  if (msg.message?.protocolMessage?.editedMessage) return true;
+  // receiving message deletion info
+  if (msg.message?.protocolMessage?.type === 0) return true;
+  // ignore other protocolMessages
   if (msg.message?.protocolMessage) return false;
 
   if (
@@ -1889,7 +2605,7 @@ const filterMessages = (msg: WAMessage): boolean => {
       WAMessageStubType.E2E_DEVICE_CHANGED,
       WAMessageStubType.E2E_IDENTITY_CHANGED,
       WAMessageStubType.CIPHERTEXT
-    ].includes(msg.messageStubType as WAMessageStubType)
+    ].includes(msg.messageStubType)
   )
     return false;
 
@@ -1898,71 +2614,128 @@ const filterMessages = (msg: WAMessage): boolean => {
 
 const wbotMessageListener = async (wbot: Session, companyId: number): Promise<void> => {
   try {
+    const messageCache = new Set<string>();
+    const CACHE_TIMEOUT = 1000 * 60 * 5; 
+
+    setInterval(() => {
+      messageCache.clear();
+    }, CACHE_TIMEOUT);
+
+    const messageQueue: proto.IWebMessageInfo[] = [];
+    let processingQueue = false;
+
+    const processMessageQueue = async () => {
+      if (processingQueue || messageQueue.length === 0) return;
+      
+      processingQueue = true;
+      try {
+        const messagesToProcess = [...messageQueue];
+        messageQueue.length = 0;
+
+        await Promise.all(
+          messagesToProcess.map(async (message) => {
+            try {
+              const messageId = message.key.id!;
+              
+              if (messageCache.has(messageId)) return;
+              messageCache.add(messageId);
+
+              const messageExists = await Message.findOne({
+                where: { id: messageId, companyId },
+                attributes: ['id']
+              });
+
+              if (!messageExists) {
+                await Promise.all([
+                  handleMessage(message, wbot, companyId),
+                  verifyRecentCampaign(message, companyId),
+                  verifyCampaignMessageAndCloseTicket(message, companyId)
+                ]);
+              }
+            } catch (err) {
+              logger.error(`Error processing message ${message.key.id}: ${err}`);
+              Sentry.captureException(err);
+            }
+          })
+        );
+      } finally {
+        processingQueue = false;
+      }
+    };
+
+    setInterval(processMessageQueue, 100);
+    
+    // wbot.ev.on("messages.upsert", async (
+    //   { messages, type, requestId }: { messages: WAMessage[]; type: MessageUpsertType; requestId?: string }
+    // ) => {
+    //   messages
+    //     .filter(filterMessages)
+    //     .map(msg => msg);
+    //     console.log('messages.upsert:::::', messages)
+
+    //     // const message = messages[0]
+    //     // console.log('key:::::', message.key)
+
+    //   if (!messages?.length) return;
+
+    //   messageQueue.push(...messages);
+    // });
+
     wbot.ev.on("messages.upsert", async (messageUpsert: ImessageUpsert) => {
       const messages = messageUpsert.messages
         .filter(filterMessages)
         .map(msg => msg);
+        console.log('messages.upsert:::::', messages)
 
-      if (!messages) return;
+        // const message = messages[0]
+        // console.log('key:::::', message.key)
 
-      messages.forEach(async (message: proto.IWebMessageInfo) => {
+      if (!messages?.length) return;
 
-        // if (
-        //   !message.key.fromMe &&
-        //   messageUpsert.type === "notify"
-        // ) {
-        //   (wbot as WASocket)!.readMessages([message.key]);
-        // }
+      messageQueue.push(...messages);
+    });
 
-        const messageExists = await Message.count({
-          where: { id: message.key.id!, companyId }
-        });
+    wbot.ev.on("messages.update", async (messageUpdate: WAMessageUpdate[]) => {
+      if (!messageUpdate?.length) return;
 
-        if (!messageExists) {
-
-          const body = await getBodyMessage(message);
-          const isCampaign = /\u200c/.test(body);
-
-          if (!isCampaign) {
-            await handleMessage(message, wbot, companyId);
+      const updates = messageUpdate.map(async (message: WAMessageUpdate) => {
+        try {
+          if (message.update.status) {
+            await (wbot as WASocket)!.readMessages([message.key]);
           }
 
-          await verifyCampaignMessageAndCloseTicket(message, companyId);
-          await verifyRecentCampaign(message, companyId);
+          if (
+            message.update.messageStubType === 1 && 
+            message.key.remoteJid !== 'status@broadcast'
+          ) {
+            await MarkDeleteWhatsAppMessage(
+              message.key.remoteJid,
+              null,
+              message.key.id,
+              companyId
+            );
+          }
+
+          await handleMsgAck(message, message.update.status);
+        } catch (err) {
+          logger.error(`Error processing message update: ${err}`);
+          Sentry.captureException(err);
         }
       });
+
+      await Promise.all(updates);
     });
-
-    wbot.ev.on("messages.update", (messageUpdate: WAMessageUpdate[]) => {
-      if (messageUpdate.length === 0) return;
-      messageUpdate.forEach(async (message: WAMessageUpdate) => {
-
-        let ack: any;
-        if (message.update.status === 3 && message?.key?.fromMe) {
-          ack = 2;
-        } else {
-          ack = message.update.status;
-        }
-
-        handleMsgAck(message, ack);
-      });
-    });
-
-
-    wbot.ev.on('message-receipt.update', (events: any) => {
-      events.forEach(async (msg: any) => {
-        const ack = msg?.receipt?.receiptTimestamp ? 3 :
-          msg?.receipt?.readTimestamp ? 4 : 0;
-        if (!ack) return;
-        await handleMsgAck(msg, ack);
-      });
-    })
-
 
   } catch (error) {
     Sentry.captureException(error);
     logger.error(`Error handling wbot message listener. Err: ${error}`);
+    
+    setTimeout(() => {
+      wbotMessageListener(wbot, companyId)
+        .catch(err => logger.error(`Error reconnecting wbot: ${err}`));
+    }, 5000);
   }
 };
 
-export { wbotMessageListener, handleMessage };
+
+export { handleMessage, wbotMessageListener, handleMsgAck };

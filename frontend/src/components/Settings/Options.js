@@ -11,10 +11,14 @@ import Title from "../Title";
 import Paper from "@material-ui/core/Paper";
 import Typography from "@material-ui/core/Typography";
 import useSettings from "../../hooks/useSettings";
+import api from "../../services/api";
 import { ToastContainer, toast } from 'react-toastify';
 import { makeStyles } from "@material-ui/core/styles";
 import { grey, blue } from "@material-ui/core/colors";
-import { Tabs, Tab } from "@material-ui/core";
+import { Tabs, Tab, Button as MuiButton } from "@material-ui/core";
+import OnlyForSuperUser from '../../components/OnlyForSuperUser';
+import useAuth from '../../hooks/useAuth.js';
+import GeminiModelSelector from '../GeminiModelSelector';
 
 //import 'react-toastify/dist/ReactToastify.css';
  
@@ -31,12 +35,12 @@ const useStyles = makeStyles((theme) => ({
     height: 240,
   },
   tab: {
-    background: "#f2f5f3",
+    backgroundColor: theme.palette.options,  //DARK MODE PLW DESIGN//
     borderRadius: 4,
     width: "100%",
     "& .MuiTab-wrapper": {
-      color: "#128c7e"
-    },
+      color: theme.palette.fontecor,
+    },   //DARK MODE PLW DESIGN//
     "& .MuiTabs-flexContainer": {
       justifyContent: "center"
     }
@@ -80,6 +84,29 @@ const useStyles = makeStyles((theme) => ({
 export default function Options(props) {
   const { settings, scheduleTypeChanged } = props;
   const classes = useStyles();
+
+  const [currentUser, setCurrentUser] = useState({});
+  const { getCurrentUserInfo } = useAuth();
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    async function findData() {
+      setLoading(true);
+      try {
+        const user = await getCurrentUserInfo();
+        setCurrentUser(user);
+      } catch (e) {
+        toast.error(e);
+      }
+      setLoading(false);
+    }
+    findData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const isSuper = () => {
+    return currentUser.super;
+  }; 
+
   const [userRating, setUserRating] = useState("disabled");
   const [scheduleType, setScheduleType] = useState("disabled");
   const [callType, setCallType] = useState("enabled");
@@ -92,6 +119,12 @@ export default function Options(props) {
   const [loadingChatbotType, setLoadingChatbotType] = useState(false);
   const [loadingCheckMsgIsGroup, setCheckMsgIsGroup] = useState(false);
 
+
+  const [viewclosed, setviewclosed] = useState('disabled');
+  const [loadingviewclosed, setLoadingviewclosed] = useState(false);
+
+  const [viewgroups, setviewgroups] = useState('disabled');
+  const [loadingviewgroups, setLoadingviewgroups] = useState(false);    
 
   const [ipixcType, setIpIxcType] = useState("");
   const [loadingIpIxcType, setLoadingIpIxcType] = useState(false);
@@ -107,6 +140,53 @@ export default function Options(props) {
 
   const [asaasType, setAsaasType] = useState("");
   const [loadingAsaasType, setLoadingAsaasType] = useState(false);
+
+  const [mercadoPagoPublicKey, setMercadoPagoPublicKey] = useState("");
+  const [loadingMercadoPagoPublicKey, setLoadingMercadoPagoPublicKey] = useState(false);
+  const [mercadoPagoAccessToken, setMercadoPagoAccessToken] = useState("");
+  const [loadingMercadoPagoAccessToken, setLoadingMercadoPagoAccessToken] = useState(false);
+  const [subscriptionPaymentProvider, setSubscriptionPaymentProvider] = useState("gerencianet");
+  const [loadingSubscriptionPaymentProvider, setLoadingSubscriptionPaymentProvider] = useState(false);
+
+  const [geminiApiToken, setGeminiApiToken] = useState("");
+  const [loadingGeminiApiToken, setLoadingGeminiApiToken] = useState(false);
+  const [geminiModel, setGeminiModel] = useState("gemini-2.0-flash-exp");
+  const [showGeminiModelSelector, setShowGeminiModelSelector] = useState(false);
+
+  
+  // recursos a mais...
+  const [trial, settrial] = useState('3');
+  const [loadingtrial, setLoadingtrial] = useState(false);
+
+  const [viewregister, setviewregister] = useState('disabled');
+  const [loadingviewregister, setLoadingviewregister] = useState(false);
+
+  const [allowregister, setallowregister] = useState('disabled');
+  const [loadingallowregister, setLoadingallowregister] = useState(false);
+
+  const [SendGreetingAccepted, setSendGreetingAccepted] = useState("disabled");
+  const [loadingSendGreetingAccepted, setLoadingSendGreetingAccepted] = useState(false);
+  const [sendGreetingAcceptedMessage, setSendGreetingAcceptedMessage] = useState("");
+  const [savingGreetingMessage, setSavingGreetingMessage] = useState(false);
+  
+  const [SettingsTransfTicket, setSettingsTransfTicket] = useState("disabled");
+  const [loadingSettingsTransfTicket, setLoadingSettingsTransfTicket] = useState(false);
+  const [sendMsgTransfTicketMessage, setSendMsgTransfTicketMessage] = useState("");
+  const [savingTransferMessage, setSavingTransferMessage] = useState(false);
+
+  const [gerencianetSandbox, setGerencianetSandbox] = useState("false");
+  const [loadingGerencianetSandbox, setLoadingGerencianetSandbox] = useState(false);
+  const [gerencianetClientId, setGerencianetClientId] = useState("");
+  const [loadingGerencianetClientId, setLoadingGerencianetClientId] = useState(false);
+  const [gerencianetClientSecret, setGerencianetClientSecret] = useState("");
+  const [loadingGerencianetClientSecret, setLoadingGerencianetClientSecret] = useState(false);
+  const [gerencianetPixCert, setGerencianetPixCert] = useState("");
+  const [uploadingGerencianetCert, setUploadingGerencianetCert] = useState(false);
+  const [gerencianetPixKey, setGerencianetPixKey] = useState("");
+  const [loadingGerencianetPixKey, setLoadingGerencianetPixKey] = useState(false);
+
+  const [sendGreetingMessageOneQueues, setSendGreetingMessageOneQueues] = useState("disabled");
+  const [loadingSendGreetingMessageOneQueues, setLoadingSendGreetingMessageOneQueues] = useState(false);
 
   const { update } = useSettings();
 
@@ -128,9 +208,94 @@ export default function Options(props) {
       if (CheckMsgIsGroup) {
         setCheckMsgIsGroupType(CheckMsgIsGroup.value);
       }
+
+      const allowregister = settings.find((s) => s.key === 'allowregister');
+      if (allowregister) {
+        setallowregister(allowregister.value);
+      }
+
+      const viewclosed = settings.find((s) => s.key === 'viewclosed');
+      if (viewclosed) {
+        setviewclosed(viewclosed.value);
+      }
+
+      const viewgroups = settings.find((s) => s.key === 'viewgroups');
+      if (viewgroups) {
+        setviewgroups(viewgroups.value);
+      }
+      
+	  {/*PLW DESIGN SAUDAÇÃO*/}
+      const SendGreetingAccepted = settings.find((s) => s.key === "sendGreetingAccepted");
+      if (SendGreetingAccepted) {
+        setSendGreetingAccepted(SendGreetingAccepted.value);
+      }	 
+	  {/*PLW DESIGN SAUDAÇÃO*/}	 
+	  
+	  {/*TRANSFERIR TICKET*/}	
+	  const SettingsTransfTicket = settings.find((s) => s.key === "sendMsgTransfTicket");
+      if (SettingsTransfTicket) {
+        setSettingsTransfTicket(SettingsTransfTicket.value);
+      }
+	  {/*TRANSFERIR TICKET*/}
+
+      const settingsTransfTicketMessage = settings.find((s) => s.key === "sendMsgTransfTicketMessage");
+      if (settingsTransfTicketMessage) {
+        setSendMsgTransfTicketMessage(settingsTransfTicketMessage.value);
+      }
+
+      const sendGreetingAccepted = settings.find((s) => s.key === "sendGreetingAccepted");
+      if (sendGreetingAccepted) {
+        setSendGreetingAccepted(sendGreetingAccepted.value);
+      }
+
+      const sendGreetingAcceptedMsg = settings.find((s) => s.key === "sendGreetingAcceptedMessage");
+      if (sendGreetingAcceptedMsg) {
+        setSendGreetingAcceptedMessage(sendGreetingAcceptedMsg.value);
+      }
+
+      const gerencianetSandboxSetting = settings.find((s) => s.key === "gerencianetSandbox");
+      if (gerencianetSandboxSetting) {
+        setGerencianetSandbox(gerencianetSandboxSetting.value);
+      }
+
+      const gerencianetClientIdSetting = settings.find((s) => s.key === "gerencianetClientId");
+      if (gerencianetClientIdSetting) {
+        setGerencianetClientId(gerencianetClientIdSetting.value);
+      }
+
+      const gerencianetClientSecretSetting = settings.find((s) => s.key === "gerencianetClientSecret");
+      if (gerencianetClientSecretSetting) {
+        setGerencianetClientSecret(gerencianetClientSecretSetting.value);
+      }
+
+      const gerencianetPixCertSetting = settings.find((s) => s.key === "gerencianetPixCert");
+      if (gerencianetPixCertSetting) {
+        setGerencianetPixCert(gerencianetPixCertSetting.value);
+      }
+
+      const gerencianetPixKeySetting = settings.find((s) => s.key === "gerencianetPixKey");
+      if (gerencianetPixKeySetting) {
+        setGerencianetPixKey(gerencianetPixKeySetting.value);
+      }
+
+      const viewregister = settings.find((s) => s.key === 'viewregister');
+      if (viewregister) {
+        setviewregister(viewregister.value);
+      }
+
+      const sendGreetingMessageOneQueues = settings.find((s) => s.key === "sendGreetingMessageOneQueues");
+      if (sendGreetingMessageOneQueues) {
+        setSendGreetingMessageOneQueues(sendGreetingMessageOneQueues.value)
+      }	  
+	  
       const chatbotType = settings.find((s) => s.key === "chatBotType");
       if (chatbotType) {
         setChatbotType(chatbotType.value);
+      }
+	  
+	  const trial = settings.find((s) => s.key === 'trial');
+      if (trial) {
+        settrial(trial.value);
       }
 
       const ipixcType = settings.find((s) => s.key === "ipixc");
@@ -162,6 +327,36 @@ export default function Options(props) {
       if (asaasType) {
         setAsaasType(asaasType.value);
       }
+
+      const mercadoPagoPublicKeySetting = settings.find((s) => s.key === "mercadoPagoPublicKey");
+      if (mercadoPagoPublicKeySetting) {
+        setMercadoPagoPublicKey(mercadoPagoPublicKeySetting.value);
+      }
+
+      const mercadoPagoAccessTokenSetting = settings.find((s) => s.key === "mercadoPagoAccessToken");
+      if (mercadoPagoAccessTokenSetting) {
+        setMercadoPagoAccessToken(mercadoPagoAccessTokenSetting.value);
+      }
+
+      const paymentProviderSetting = settings.find((s) => s.key === "subscriptionPaymentProvider");
+      if (paymentProviderSetting) {
+        setSubscriptionPaymentProvider(paymentProviderSetting.value);
+      } else {
+        setSubscriptionPaymentProvider("gerencianet");
+      }
+
+      const geminiApiToken = settings.find((s) => s.key === "geminiApiToken");
+      if (geminiApiToken) {
+        setGeminiApiToken(geminiApiToken.value);
+      }
+
+      const geminiModel = settings.find((s) => s.key === "geminiModel");
+      if (geminiModel) {
+        setGeminiModel(geminiModel.value);
+      } else {
+        setGeminiModel("gemini-2.0-flash-exp");
+      }
+
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings]);
@@ -176,6 +371,73 @@ export default function Options(props) {
     toast.success("Operação atualizada com sucesso.");
     setLoadingUserRating(false);
   }
+
+  async function handleallowregister(value) {
+    setallowregister(value);
+    setLoadingallowregister(true);
+    await update({
+      key: 'allowregister',
+      value,
+    });
+    toast.success('Operação atualizada com sucesso.');
+    setLoadingallowregister(false);
+  }
+ 
+  
+  async function handleviewclosed(value) {
+    setviewclosed(value);
+    setLoadingviewclosed(true);
+    await update({
+      key: 'viewclosed',
+      value,
+    });
+    toast.success('Operação atualizada com sucesso.');
+    setLoadingviewclosed(false);
+  }
+
+  async function handleviewgroups(value) {
+    setviewgroups(value);
+    setLoadingviewgroups(true);
+    await update({
+      key: 'viewgroups',
+      value,
+    });
+    toast.success('Operação atualizada com sucesso.');
+    setLoadingviewgroups(false);
+  }
+    async function handleSendGreetingMessageOneQueues(value) {
+    setSendGreetingMessageOneQueues(value);
+    setLoadingSendGreetingMessageOneQueues(true);
+    await update({
+      key: "sendGreetingMessageOneQueues",
+      value,
+    });
+	toast.success("Operação atualizada com sucesso.");
+    setLoadingSendGreetingMessageOneQueues(false);
+  }
+
+  async function handleviewregister(value) {
+    setviewregister(value);
+    setLoadingviewregister(true);
+    await update({
+      key: 'viewregister',
+      value,
+    });
+    toast.success('Operação atualizada com sucesso.');
+    setLoadingviewregister(false);
+  }
+  
+    async function handletrial(value) {
+    settrial(value);
+    setLoadingtrial(true);
+    await update({
+      key: 'trial',
+      value,
+    });
+    toast.success('Operação atualizada com sucesso.');
+    setLoadingtrial(false);
+  }
+
 
   async function handleScheduleType(value) {
     setScheduleType(value);
@@ -230,12 +492,59 @@ export default function Options(props) {
       value,
     });
     toast.success("Operação atualizada com sucesso.");
-    setCheckMsgIsGroup(false);
+    setCheckMsgIsGroupType(false);
     /*     if (typeof scheduleTypeChanged === "function") {
           scheduleTypeChanged(value);
         } */
   }
+  
+  {/*NOVO CÓDIGO*/}  
+  async function handleSendGreetingAccepted(value) {
+    setSendGreetingAccepted(value);
+    setLoadingSendGreetingAccepted(true);
+    await update({
+      key: "sendGreetingAccepted",
+      value,
+    });
+	toast.success("Operação atualizada com sucesso.");
+    setLoadingSendGreetingAccepted(false);
+  }  
+  
+  
+  {/*NOVO CÓDIGO*/}    
 
+  async function handleSettingsTransfTicket(value) {
+    setSettingsTransfTicket(value);
+    setLoadingSettingsTransfTicket(true);
+    await update({
+      key: "sendMsgTransfTicket",
+      value,
+    });
+
+    toast.success("Operação atualizada com sucesso.");
+    setLoadingSettingsTransfTicket(false);
+  } 
+
+  async function handleSaveTransferMessage() {
+    setSavingTransferMessage(true);
+    await update({
+      key: "sendMsgTransfTicketMessage",
+      value: sendMsgTransfTicketMessage,
+    });
+    toast.success("Mensagem de transferência atualizada com sucesso.");
+    setSavingTransferMessage(false);
+  }
+
+  async function handleSaveGreetingMessage() {
+    setSavingGreetingMessage(true);
+    await update({
+      key: "sendGreetingAcceptedMessage",
+      value: sendGreetingAcceptedMessage,
+    });
+    toast.success("Mensagem de saudação atualizada com sucesso.");
+    setSavingGreetingMessage(false);
+  }
+ 
   async function handleChangeIPIxc(value) {
     setIpIxcType(value);
     setLoadingIpIxcType(true);
@@ -245,6 +554,97 @@ export default function Options(props) {
     });
     toast.success("Operação atualizada com sucesso.");
     setLoadingIpIxcType(false);
+  }
+
+  async function handleChangeGerencianetSandbox(value) {
+    setGerencianetSandbox(value);
+    setLoadingGerencianetSandbox(true);
+    await update({
+      key: "gerencianetSandbox",
+      value,
+    });
+    toast.success("Ambiente Gerencianet atualizado com sucesso.");
+    setLoadingGerencianetSandbox(false);
+  }
+
+  async function handleChangeGerencianetClientId(value) {
+    setGerencianetClientId(value);
+    setLoadingGerencianetClientId(true);
+    await update({
+      key: "gerencianetClientId",
+      value,
+    });
+    toast.success("Client ID do Gerencianet atualizado com sucesso.");
+    setLoadingGerencianetClientId(false);
+  }
+
+  async function handleChangeGerencianetClientSecret(value) {
+    setGerencianetClientSecret(value);
+    setLoadingGerencianetClientSecret(true);
+    await update({
+      key: "gerencianetClientSecret",
+      value,
+    });
+    toast.success("Client Secret do Gerencianet atualizado com sucesso.");
+    setLoadingGerencianetClientSecret(false);
+  }
+
+  async function handleChangeGerencianetPixKey(value) {
+    setGerencianetPixKey(value);
+    setLoadingGerencianetPixKey(true);
+    await update({
+      key: "gerencianetPixKey",
+      value,
+    });
+    toast.success("Chave PIX do Gerencianet atualizada com sucesso.");
+    setLoadingGerencianetPixKey(false);
+  }
+
+  async function handleUploadGerencianetCert(event) {
+    const input = event.target;
+    const file = input?.files && input.files[0];
+
+    if (!file) {
+      return;
+    }
+
+    if (!file.name.toLowerCase().endsWith(".p12")) {
+      toast.error("Envie um certificado no formato .p12.");
+      input.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    setUploadingGerencianetCert(true);
+    try {
+      const { data } = await api.post("/settings/gerencianet-cert-upload", formData, {
+        headers: {
+          "Content-Type": "multipart/form-data"
+        }
+      });
+
+      const certValue =
+        data?.setting?.value ||
+        data?.value ||
+        data?.key ||
+        (data?.filename ? data.filename.replace(/\.p12$/i, "") : "");
+
+      if (certValue) {
+        setGerencianetPixCert(certValue);
+        toast.success("Certificado do Gerencianet enviado com sucesso.");
+      } else {
+        toast.warn("Certificado enviado, mas não foi possível atualizar a configuração automaticamente.");
+      }
+    } catch (error) {
+      toast.error("Não foi possível enviar o certificado do Gerencianet.");
+    } finally {
+      setUploadingGerencianetCert(false);
+      if (input) {
+        input.value = "";
+      }
+    }
   }
 
   async function handleChangeTokenIxc(value) {
@@ -257,6 +657,7 @@ export default function Options(props) {
     toast.success("Operação atualizada com sucesso.");
     setLoadingTokenIxcType(false);
   }
+
 
   async function handleChangeIpMkauth(value) {
     setIpMkauthType(value);
@@ -301,13 +702,54 @@ export default function Options(props) {
     toast.success("Operação atualizada com sucesso.");
     setLoadingAsaasType(false);
   }
+
+  async function handleChangeGeminiApiToken(value) {
+    setGeminiApiToken(value);
+    setLoadingGeminiApiToken(true);
+    await update({
+      key: "geminiApiToken",
+      value,
+    });
+    toast.success("Token do Gemini atualizado com sucesso.");
+    setLoadingGeminiApiToken(false);
+  }
+
+  async function handleChangeMercadoPagoPublicKey(value) {
+    setMercadoPagoPublicKey(value);
+    setLoadingMercadoPagoPublicKey(true);
+    await update({
+      key: "mercadoPagoPublicKey",
+      value,
+    });
+    toast.success("Chave pública do Mercado Pago atualizada com sucesso.");
+    setLoadingMercadoPagoPublicKey(false);
+  }
+
+  async function handleChangeMercadoPagoAccessToken(value) {
+    setMercadoPagoAccessToken(value);
+    setLoadingMercadoPagoAccessToken(true);
+    await update({
+      key: "mercadoPagoAccessToken",
+      value,
+    });
+    toast.success("Token de acesso do Mercado Pago atualizado com sucesso.");
+    setLoadingMercadoPagoAccessToken(false);
+  }
+
+  async function handleChangeSubscriptionPaymentProvider(value) {
+    setSubscriptionPaymentProvider(value);
+    setLoadingSubscriptionPaymentProvider(true);
+    await update({
+      key: "subscriptionPaymentProvider",
+      value,
+    });
+    toast.success("Provedor de cobrança atualizado com sucesso.");
+    setLoadingSubscriptionPaymentProvider(false);
+  }
   return (
     <>
       <Grid spacing={3} container>
-        {/* <Grid xs={12} item>
-                    <Title>Configurações Gerais</Title>
-                </Grid> */}
-        <Grid xs={12} sm={6} md={4} item>
+        <Grid xs={12} sm={12} md={12} item>
           <FormControl className={classes.selectContainer}>
             <InputLabel id="ratings-label">Avaliações</InputLabel>
             <Select
@@ -325,7 +767,7 @@ export default function Options(props) {
             </FormHelperText>
           </FormControl>
         </Grid>
-        <Grid xs={12} sm={6} md={4} item>
+        <Grid xs={12} sm={12} md={12} item>
           <FormControl className={classes.selectContainer}>
             <InputLabel id="schedule-type-label">
               Gerenciamento de Expediente
@@ -338,15 +780,15 @@ export default function Options(props) {
               }}
             >
               <MenuItem value={"disabled"}>Desabilitado</MenuItem>
-              <MenuItem value={"queue"}>Gerenciamento Por Fila</MenuItem>
-              <MenuItem value={"company"}>Gerenciamento Por Empresa</MenuItem>
+              <MenuItem value={"queue"}>Fila</MenuItem>
+              <MenuItem value={"company"}>Empresa</MenuItem>
             </Select>
             <FormHelperText>
               {loadingScheduleType && "Atualizando..."}
             </FormHelperText>
           </FormControl>
         </Grid>
-        <Grid xs={12} sm={6} md={4} item>
+        <Grid xs={12} sm={12} md={12} item>
           <FormControl className={classes.selectContainer}>
             <InputLabel id="group-type-label">
               Ignorar Mensagens de Grupos
@@ -366,7 +808,7 @@ export default function Options(props) {
             </FormHelperText>
           </FormControl>
         </Grid>
-        <Grid xs={12} sm={6} md={4} item>
+        <Grid xs={12} sm={12} md={12} item>
           <FormControl className={classes.selectContainer}>
             <InputLabel id="call-type-label">
               Aceitar Chamada
@@ -386,7 +828,7 @@ export default function Options(props) {
             </FormHelperText>
           </FormControl>
         </Grid>
-        <Grid xs={12} sm={6} md={4} item>
+       <Grid xs={12} sm={12} md={12} item>
           <FormControl className={classes.selectContainer}>
             <InputLabel id="chatbot-type-label">
               Tipo Chatbot
@@ -399,16 +841,269 @@ export default function Options(props) {
               }}
             >
               <MenuItem value={"text"}>Texto</MenuItem>
-              {/*<MenuItem value={"button"}>Botão</MenuItem>
-              <MenuItem value={"list"}>Lista</MenuItem>*/}
+			 {/*<MenuItem value={"button"}>Botão</MenuItem>*/}
+             {/*<MenuItem value={"list"}>Lista</MenuItem>*/}
             </Select>
             <FormHelperText>
               {loadingChatbotType && "Atualizando..."}
             </FormHelperText>
           </FormControl>
         </Grid>
+		{/* ENVIAR SAUDAÇÃO AO ACEITAR O TICKET */}
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <InputLabel id="sendGreetingAccepted-label">Enviar saudação ao aceitar o ticket</InputLabel>
+            <Select
+              labelId="sendGreetingAccepted-label"
+              value={SendGreetingAccepted}
+              onChange={async (e) => {
+                handleSendGreetingAccepted(e.target.value);
+              }}
+            >
+              <MenuItem value={"disabled"}>Desabilitado</MenuItem>
+              <MenuItem value={"enabled"}>Habilitado</MenuItem>
+            </Select>
+            <FormHelperText>
+              {loadingSendGreetingAccepted && "Atualizando..."}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+        {SendGreetingAccepted === "enabled" && (
+          <Grid xs={12} sm={12} md={12} item>
+            <FormControl className={classes.selectContainer} fullWidth>
+              <TextField
+                id="sendGreetingAcceptedMessage"
+                name="sendGreetingAcceptedMessage"
+                margin="dense"
+                label="Mensagem de saudação"
+                variant="outlined"
+                value={sendGreetingAcceptedMessage}
+                onChange={(e) => setSendGreetingAcceptedMessage(e.target.value)}
+                multiline
+                minRows={4}
+                placeholder="Ex.: {{ms}} {{name}}, meu nome é {{agent}} e vou prosseguir com seu atendimento!"
+              />
+              <FormHelperText>
+                {`Variáveis disponíveis: {{ms}} (saudação), {{name}} (nome do contato), {{agent}} (atendente)`}
+              </FormHelperText>
+              <MuiButton
+                variant="contained"
+                color="primary"
+                style={{ marginTop: 8, alignSelf: "flex-start" }}
+                onClick={handleSaveGreetingMessage}
+                disabled={savingGreetingMessage}
+              >
+                {savingGreetingMessage ? "Salvando..." : "Salvar mensagem"}
+              </MuiButton>
+            </FormControl>
+          </Grid>
+        )}
+		{/* ENVIAR SAUDAÇÃO AO ACEITAR O TICKET */}
+		
+		{/* ENVIAR MENSAGEM DE TRANSFERENCIA DE SETOR/ATENDENTE */}
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <InputLabel id="sendMsgTransfTicket-label">Enviar mensagem de transferencia de Fila/agente</InputLabel>
+            <Select
+              labelId="sendMsgTransfTicket-label"
+              value={SettingsTransfTicket}
+              onChange={async (e) => {
+                handleSettingsTransfTicket(e.target.value);
+              }}
+            >
+              <MenuItem value={"disabled"}>Desabilitado</MenuItem>
+              <MenuItem value={"enabled"}>Habilitado</MenuItem>
+            </Select>
+            <FormHelperText>
+              {loadingSettingsTransfTicket && "Atualizando..."}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+        {SettingsTransfTicket === "enabled" && (
+          <Grid xs={12} sm={12} md={12} item>
+            <FormControl className={classes.selectContainer} fullWidth>
+              <TextField
+                id="sendMsgTransfTicketMessage"
+                name="sendMsgTransfTicketMessage"
+                margin="dense"
+                label="Mensagem de transferência"
+                variant="outlined"
+                value={sendMsgTransfTicketMessage}
+                onChange={(e) => setSendMsgTransfTicketMessage(e.target.value)}
+                multiline
+                minRows={4}
+                placeholder="Ex.: {{ms}} {{name}}, seu atendimento foi transferido. Departamento: {{queue}}. Atendente: {{agent}}."
+              />
+              <FormHelperText>
+                {`Variáveis disponíveis: {{ms}} (saudação), {{name}} (nome do contato), {{agent}} (novo atendente), {{queue}} (fila atual), {{previousAgent}} (atendente anterior), {{previousQueue}} (fila anterior)`}
+              </FormHelperText>
+              <MuiButton
+                variant="contained"
+                color="primary"
+                style={{ marginTop: 8, alignSelf: "flex-start" }}
+                onClick={handleSaveTransferMessage}
+                disabled={savingTransferMessage}
+              >
+                {savingTransferMessage ? "Salvando..." : "Salvar mensagem"}
+              </MuiButton>
+            </FormControl>
+          </Grid>
+        )}
+		
+		{/* ENVIAR SAUDAÇÃO QUANDO HOUVER SOMENTE 1 FILA */}
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <InputLabel id="sendGreetingMessageOneQueues-label">Enviar saudação quando houver somente 1 fila</InputLabel>
+            <Select
+              labelId="sendGreetingMessageOneQueues-label"
+              value={sendGreetingMessageOneQueues}
+              onChange={async (e) => {
+                handleSendGreetingMessageOneQueues(e.target.value);
+              }}
+            >
+              <MenuItem value={"disabled"}>Desabilitado</MenuItem>
+              <MenuItem value={"enabled"}>Habilitado</MenuItem>
+            </Select>
+            <FormHelperText>
+              {loadingSendGreetingMessageOneQueues && "Atualizando..."}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <InputLabel id='viewclosed-label'>
+              Operador Visualiza Tickets Fechados?
+            </InputLabel>
+            <Select
+              labelId='viewclosed-label'
+              value={viewclosed}
+              onChange={async (e) => {
+                handleviewclosed(e.target.value);
+              }}
+            >
+              <MenuItem value={'disabled'}>Não</MenuItem>
+              <MenuItem value={'enabled'}>Sim</MenuItem>
+            </Select>
+            <FormHelperText>
+              {loadingviewclosed && 'Atualizando...'}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <InputLabel id='viewgroups-label'>
+              Operador Visualiza Grupos?
+            </InputLabel>
+            <Select
+              labelId='viewgroups-label'
+              value={viewgroups}
+              onChange={async (e) => {
+                handleviewgroups(e.target.value);
+              }}
+            >
+              <MenuItem value={'disabled'}>Não</MenuItem>
+              <MenuItem value={'enabled'}>Sim</MenuItem>
+            </Select>
+            <FormHelperText>
+              {loadingviewgroups && 'Atualizando...'}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+		
       </Grid>
-      <Grid spacing={3} container>
+	  
+		<OnlyForSuperUser
+				user={currentUser}
+				yes={() => (
+				  <>
+					<Grid spacing={3} container>
+					  <Tabs
+						indicatorColor='primary'
+						textColor='primary'
+						scrollButtons='on'
+						variant='scrollable'
+						className={classes.tab}
+						style={{
+						  marginBottom: 20,
+						  marginTop: 20,
+						}}
+					  >
+						<Tab label='Configurações Globais' />
+					  </Tabs>
+					</Grid>
+
+
+            <Grid xs={12} sm={12} md={12} item>
+                <FormControl className={classes.selectContainer}>
+                  <InputLabel id='allowregister-label'>
+                    Registro (Inscrição) Permitida?
+                  </InputLabel>
+                  <Select
+                    labelId='allowregister-label'
+                    value={allowregister}
+                    onChange={async (e) => {
+                      handleallowregister(e.target.value);
+                    }}
+                  >
+                    <MenuItem value={'disabled'}>Não</MenuItem>
+                    <MenuItem value={'enabled'}>Sim</MenuItem>
+                  </Select>
+                  <FormHelperText>
+                    {loadingallowregister && 'Atualizando...'}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+
+				  <Grid xs={12} sm={12} md={12} item>
+                <FormControl className={classes.selectContainer}>
+                  <InputLabel id='viewregister-label'>
+                    Registro (Inscrição) Visível?
+                  </InputLabel>
+                  <Select
+                    labelId='viewregister-label'
+                    value={viewregister}
+                    onChange={async (e) => {
+                      handleviewregister(e.target.value);
+                    }}
+                  >
+                    <MenuItem value={'disabled'}>Não</MenuItem>
+                    <MenuItem value={'enabled'}>Sim</MenuItem>
+                  </Select>
+                  <FormHelperText>
+                    {loadingviewregister && 'Atualizando...'}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+			  
+			                <Grid xs={12} sm={12} md={12} item>
+                <FormControl className={classes.selectContainer}>
+                  <InputLabel id='trial-label'>Tempo de Trial?</InputLabel>
+                  <Select
+                    labelId='trial-label'
+                    value={trial}
+                    onChange={async (e) => {
+                      handletrial(e.target.value);
+                    }}
+                  >
+                    <MenuItem value={'1'}>1</MenuItem>
+                    <MenuItem value={'2'}>2</MenuItem>
+                    <MenuItem value={'3'}>3</MenuItem>
+                    <MenuItem value={'4'}>4</MenuItem>
+                    <MenuItem value={'5'}>5</MenuItem>
+                    <MenuItem value={'6'}>6</MenuItem>
+                    <MenuItem value={'7'}>7</MenuItem>
+                  </Select>
+                  <FormHelperText>
+                    {loadingtrial && 'Atualizando...'}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+
+      </>
+        )}
+      />
+	        <Grid spacing={3} container>
         <Tabs
           indicatorColor="primary"
           textColor="primary"
@@ -428,6 +1123,7 @@ export default function Options(props) {
 
       </Grid>
       {/*-----------------IXC-----------------*/}
+      {/* COMENTADO - Seção IXC desabilitada
       <Grid spacing={3} container
         style={{ marginBottom: 10 }}>
         <Tabs
@@ -481,7 +1177,9 @@ export default function Options(props) {
           </FormControl>
         </Grid>
       </Grid>
+      */}
       {/*-----------------MK-AUTH-----------------*/}
+      {/* COMENTADO - Seção MK-AUTH desabilitada
       <Grid spacing={3} container
         style={{ marginBottom: 10 }}>
         <Tabs
@@ -552,6 +1250,7 @@ export default function Options(props) {
           </FormControl>
         </Grid>
       </Grid>
+      */}
       {/*-----------------ASAAS-----------------*/}
       <Grid spacing={3} container
         style={{ marginBottom: 10 }}>
@@ -585,6 +1284,253 @@ export default function Options(props) {
           </FormControl>
         </Grid>
       </Grid>
+      {/*-----------------MERCADO PAGO-----------------*/}
+      {isSuper() && (
+        <Grid spacing={3} container style={{ marginBottom: 10 }}>
+          <Tabs
+            indicatorColor="primary"
+            textColor="primary"
+            scrollButtons="on"
+            variant="scrollable"
+            className={classes.tab}
+          >
+            <Tab label="MERCADO PAGO" />
+          </Tabs>
+          <Grid xs={12} sm={12} md={12} item>
+            <FormControl className={classes.selectContainer}>
+              <InputLabel id="payment-provider-label">Provedor de cobrança</InputLabel>
+              <Select
+                labelId="payment-provider-label"
+                value={subscriptionPaymentProvider}
+                onChange={async (e) => {
+                  handleChangeSubscriptionPaymentProvider(e.target.value);
+                }}
+              >
+                <MenuItem value={"gerencianet"}>Gerencianet (Atual)</MenuItem>
+                <MenuItem value={"mercadopago"}>Mercado Pago</MenuItem>
+              </Select>
+              <FormHelperText>
+                {loadingSubscriptionPaymentProvider && "Atualizando..."}
+              </FormHelperText>
+            </FormControl>
+          </Grid>
+          {subscriptionPaymentProvider === "gerencianet" && (
+            <>
+              <Grid xs={12} sm={12} md={4} item>
+                <FormControl className={classes.selectContainer}>
+                  <InputLabel id="gerencianet-sandbox-label">Ambiente</InputLabel>
+                  <Select
+                    labelId="gerencianet-sandbox-label"
+                    value={gerencianetSandbox}
+                    onChange={async (e) => {
+                      handleChangeGerencianetSandbox(e.target.value);
+                    }}
+                  >
+                    <MenuItem value={"false"}>Produção</MenuItem>
+                    <MenuItem value={"true"}>Sandbox</MenuItem>
+                  </Select>
+                  <FormHelperText>
+                    {loadingGerencianetSandbox && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+              <Grid xs={12} sm={12} md={4} item>
+                <FormControl className={classes.selectContainer}>
+                  <TextField
+                    id="gerencianetClientId"
+                    name="gerencianetClientId"
+                    margin="dense"
+                    label="Client ID"
+                    variant="outlined"
+                    value={gerencianetClientId}
+                    onChange={async (e) => {
+                      handleChangeGerencianetClientId(e.target.value);
+                    }}
+                    helperText="Client ID da aplicação Gerencianet"
+                    fullWidth
+                  />
+                  <FormHelperText>
+                    {loadingGerencianetClientId && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+              <Grid xs={12} sm={12} md={4} item>
+                <FormControl className={classes.selectContainer}>
+                  <TextField
+                    id="gerencianetClientSecret"
+                    name="gerencianetClientSecret"
+                    margin="dense"
+                    label="Client Secret"
+                    variant="outlined"
+                    value={gerencianetClientSecret}
+                    onChange={async (e) => {
+                      handleChangeGerencianetClientSecret(e.target.value);
+                    }}
+                    helperText="Client Secret da aplicação Gerencianet"
+                    fullWidth
+                  />
+                  <FormHelperText>
+                    {loadingGerencianetClientSecret && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+              <Grid xs={12} sm={12} md={6} item>
+                <FormControl className={classes.selectContainer}>
+                  <TextField
+                    id="gerencianetPixKey"
+                    name="gerencianetPixKey"
+                    margin="dense"
+                    label="Chave PIX"
+                    variant="outlined"
+                    value={gerencianetPixKey}
+                    onChange={async (e) => {
+                      handleChangeGerencianetPixKey(e.target.value);
+                    }}
+                    helperText="Chave PIX utilizada nas cobranças Gerencianet"
+                    fullWidth
+                  />
+                  <FormHelperText>
+                    {loadingGerencianetPixKey && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+              <Grid xs={12} sm={12} md={6} item>
+                <FormControl className={classes.selectContainer}>
+                  <MuiButton
+                    variant="contained"
+                    color="primary"
+                    component="label"
+                    style={{ marginTop: 8, alignSelf: "flex-start" }}
+                    disabled={uploadingGerencianetCert}
+                  >
+                    {uploadingGerencianetCert ? "Enviando certificado..." : "Carregar certificado (.p12)"}
+                    <input
+                      type="file"
+                      accept=".p12"
+                      hidden
+                      onChange={handleUploadGerencianetCert}
+                    />
+                  </MuiButton>
+                  <FormHelperText>
+                    {uploadingGerencianetCert
+                      ? "Enviando certificado..."
+                      : gerencianetPixCert
+                        ? `Certificado atual: ${gerencianetPixCert}.p12`
+                        : "Nenhum certificado enviado"}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+            </>
+          )}
+          {subscriptionPaymentProvider === "mercadopago" && (
+            <>
+              <Grid xs={12} sm={12} md={6} item>
+                <FormControl className={classes.selectContainer}>
+                  <TextField
+                    id="mercadoPagoPublicKey"
+                    name="mercadoPagoPublicKey"
+                    margin="dense"
+                    label="Public Key"
+                    variant="outlined"
+                    value={mercadoPagoPublicKey}
+                    onChange={async (e) => {
+                      handleChangeMercadoPagoPublicKey(e.target.value);
+                    }}
+                    helperText="Informe a chave pública do Mercado Pago"
+                    fullWidth
+                  />
+                  <FormHelperText>
+                    {loadingMercadoPagoPublicKey && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+              <Grid xs={12} sm={12} md={6} item>
+                <FormControl className={classes.selectContainer}>
+                  <TextField
+                    id="mercadoPagoAccessToken"
+                    name="mercadoPagoAccessToken"
+                    margin="dense"
+                    label="Access Token"
+                    variant="outlined"
+                    value={mercadoPagoAccessToken}
+                    onChange={async (e) => {
+                      handleChangeMercadoPagoAccessToken(e.target.value);
+                    }}
+                    helperText="Informe o access token do Mercado Pago"
+                    fullWidth
+                  />
+                  <FormHelperText>
+                    {loadingMercadoPagoAccessToken && "Atualizando..."}
+                  </FormHelperText>
+                </FormControl>
+              </Grid>
+            </>
+          )}
+        </Grid>
+      )}
+      {/*-----------------GEMINI-----------------*/}
+      <Grid spacing={3} container
+        style={{ marginBottom: 10 }}>
+        <Tabs
+          indicatorColor="primary"
+          textColor="primary"
+          scrollButtons="on"
+          variant="scrollable"
+          className={classes.tab}
+        >
+          <Tab label="GEMINI AI" />
+
+        </Tabs>
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <TextField
+              id="geminiApiToken"
+              name="geminiApiToken"
+              margin="dense"
+              label="Token da API do Gemini"
+              variant="outlined"
+              value={geminiApiToken}
+              onChange={async (e) => {
+                handleChangeGeminiApiToken(e.target.value);
+              }}
+              helperText="Configure o token da API do Google Gemini para habilitar sugestões automáticas de mensagens"
+              fullWidth
+            >
+            </TextField>
+            <FormHelperText>
+              {loadingGeminiApiToken && "Atualizando..."}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+        <Grid xs={12} sm={12} md={12} item>
+          <FormControl className={classes.selectContainer}>
+            <MuiButton
+              variant="outlined"
+              color="primary"
+              onClick={() => setShowGeminiModelSelector(true)}
+              fullWidth
+              style={{ marginTop: 8 }}
+            >
+              Selecionar Modelo do Gemini
+            </MuiButton>
+            <FormHelperText>
+              Modelo atual: {geminiModel === "gemini-2.0-flash-exp" ? "Gemini 2.0 Flash" : geminiModel}
+            </FormHelperText>
+          </FormControl>
+        </Grid>
+      </Grid>
+      <GeminiModelSelector
+        open={showGeminiModelSelector}
+        onClose={(updated) => {
+          setShowGeminiModelSelector(false);
+          if (updated) {
+            // Recarregar configurações
+            window.location.reload();
+          }
+        }}
+        currentModel={geminiModel}
+        companyId={currentUser?.companyId}
+      />
     </>
   );
 }

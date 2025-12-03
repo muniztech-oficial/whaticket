@@ -26,7 +26,14 @@ import announcementRoutes from "./announcementRoutes";
 import chatRoutes from "./chatRoutes";
 import invoiceRoutes from "./invoicesRoutes";
 import subscriptionRoutes from "./subScriptionRoutes";
-import webHookMetaRoutes from "./WebHookMetaRoutes";
+import ticketTagRoutes from "./ticketTagRoutes";
+import filesRoutes from "./filesRoutes";
+import promptRoutes from "./promptRouter";
+import queueIntegrationRoutes from "./queueIntegrationRoutes";
+import forgotsRoutes from "./forgotPasswordRoutes";
+import versionRouter from "./versionRoutes";
+import reportsRoutes from './reportsRoutes';
+import geminiRoutes from "./geminiRoutes";
 
 const routes = Router();
 
@@ -57,7 +64,13 @@ routes.use(announcementRoutes);
 routes.use(chatRoutes);
 routes.use(subscriptionRoutes);
 routes.use(invoiceRoutes);
-routes.use("/webhook/fb", webHookMetaRoutes);
-
+routes.use(ticketTagRoutes);
+routes.use(filesRoutes);
+routes.use(promptRoutes);
+routes.use(queueIntegrationRoutes);
+routes.use(forgotsRoutes);
+routes.use(reportsRoutes);
+routes.use(versionRouter);
+routes.use(geminiRoutes);
 
 export default routes;

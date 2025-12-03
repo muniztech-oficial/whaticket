@@ -1,5 +1,5 @@
-import { proto, WASocket } from "@whiskeysockets/baileys";
-import { cacheLayer } from "../libs/cache";
+import { proto, WASocket } from "baileys";
+// import cacheLayer from "../libs/cache";
 import { getIO } from "../libs/socket";
 import Message from "../models/Message";
 import Ticket from "../models/Ticket";
@@ -8,7 +8,7 @@ import GetTicketWbot from "./GetTicketWbot";
 
 const SetTicketMessagesAsRead = async (ticket: Ticket): Promise<void> => {
   await ticket.update({ unreadMessages: 0 });
-  await cacheLayer.set(`contacts:${ticket.contactId}:unreads`, "0");
+  // await cacheLayer.set(`contacts:${ticket.contactId}:unreads`, "0");
 
   try {
     const wbot = await GetTicketWbot(ticket);
@@ -28,8 +28,10 @@ const SetTicketMessagesAsRead = async (ticket: Ticket): Promise<void> => {
       );
 
       if (lastMessages.key && lastMessages.key.fromMe === false) {
+        // Type assertion para garantir compatibilidade com MinimalMessage
+        const messageToMark = lastMessages as proto.IWebMessageInfo & { key: proto.IMessageKey };
         await (wbot as WASocket).chatModify(
-          { markRead: true, lastMessages: [lastMessages] },
+          { markRead: true, lastMessages: [messageToMark] },
           `${ticket.contact.number}@${
             ticket.isGroup ? "g.us" : "s.whatsapp.net"
           }`
@@ -47,14 +49,13 @@ const SetTicketMessagesAsRead = async (ticket: Ticket): Promise<void> => {
       }
     );
   } catch (err) {
-    console.log(err);
     logger.warn(
       `Could not mark messages as read. Maybe whatsapp session disconnected? Err: ${err}`
     );
   }
 
   const io = getIO();
-  io.to(ticket.status).to("notification").emit("ticket", {
+  io.to(`company-${ticket.companyId}-mainchannel`).emit(`company-${ticket.companyId}-ticket`, {
     action: "updateUnread",
     ticketId: ticket.id
   });

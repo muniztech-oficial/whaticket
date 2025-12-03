@@ -1,25 +1,32 @@
 import React, { useState, useCallback, useContext } from "react";
 import { toast } from "react-toastify";
 import { format, parseISO } from "date-fns";
-
-import Menu from "@material-ui/core/Menu";
-import MenuItem from "@material-ui/core/MenuItem";
-import PopupState, { bindTrigger, bindMenu } from "material-ui-popup-state";
-
 import { makeStyles } from "@material-ui/core/styles";
-import { green } from "@material-ui/core/colors";
+import { 
+  green, 
+  blue, 
+  red, 
+  orange,
+  deepPurple,
+  grey,
+} from "@material-ui/core/colors";
 import {
   Button,
-  TableBody,
-  TableRow,
-  TableCell,
-  IconButton,
-  Table,
-  TableHead,
-  Paper,
-  Tooltip,
+  Grid,
+  Card,
+  CardContent,
+  CardActions,
+  Avatar,
+  Chip,
+  Box,
+  Divider,
   Typography,
+  Tooltip,
   CircularProgress,
+  IconButton,
+  LinearProgress,
+  Paper,
+  useTheme
 } from "@material-ui/core";
 import {
   Edit,
@@ -29,18 +36,20 @@ import {
   SignalCellular4Bar,
   CropFree,
   DeleteOutline,
-  Facebook,
-  Instagram,
-  WhatsApp,
+  Refresh,
+  AddCircleOutline,
+  SettingsBackupRestore,
+  Phone,
+  AccountCircle,
+  Update,
+  Brightness4,
+  Brightness7
 } from "@material-ui/icons";
-
-import FacebookLogin from "react-facebook-login/dist/facebook-login-render-props";
 
 import MainContainer from "../../components/MainContainer";
 import MainHeader from "../../components/MainHeader";
 import MainHeaderButtonsWrapper from "../../components/MainHeaderButtonsWrapper";
 import Title from "../../components/Title";
-import TableRowSkeleton from "../../components/TableRowSkeleton";
 
 import api from "../../services/api";
 import WhatsAppModal from "../../components/WhatsAppModal";
@@ -49,74 +58,247 @@ import QrcodeModal from "../../components/QrcodeModal";
 import { i18n } from "../../translate/i18n";
 import { WhatsAppsContext } from "../../context/WhatsApp/WhatsAppsContext";
 import toastError from "../../errors/toastError";
+import formatSerializedId from '../../utils/formatSerializedId';
+import { AuthContext } from "../../context/Auth/AuthContext";
+import { Can } from "../../components/Can";
 
-const useStyles = makeStyles((theme) => ({
-  mainPaper: {
+const useStyles = makeStyles(theme => ({
+  root: {
     flex: 1,
-    padding: theme.spacing(1),
-    overflowY: "scroll",
+    padding: theme.spacing(3),
+    overflowY: "auto",
     ...theme.scrollbarStyles,
+    backgroundColor: theme.palette.background.default,
   },
-  customTableCell: {
+  gridContainer: {
+    marginTop: theme.spacing(3),
+  },
+  connectionCard: {
+    borderRadius: 12,
+    boxShadow: theme.shadows[2],
+    transition: "all 0.3s ease",
+    height: "100%",
+    display: "flex",
+    flexDirection: "column",
+    border: `1px solid ${theme.palette.divider}`,
+    "&:hover": {
+      transform: "translateY(-4px)",
+      boxShadow: theme.shadows[6],
+    },
+  },
+  cardHeader: {
+    padding: theme.spacing(2),
+    borderBottom: `1px solid ${theme.palette.divider}`,
+    backgroundColor: theme.palette.background.paper,
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
     display: "flex",
     alignItems: "center",
+    justifyContent: "space-between",
+  },
+  cardContent: {
+    padding: theme.spacing(2),
+    flexGrow: 1,
+    backgroundColor: theme.palette.background.paper,
+  },
+  cardActions: {
+    padding: theme.spacing(1, 2),
+    borderTop: `1px solid ${theme.palette.divider}`,
+    justifyContent: "flex-end",
+    backgroundColor: theme.palette.background.paper,
+  },
+  avatar: {
+    backgroundColor: theme.palette.primary.main,
+    width: 40,
+    height: 40,
+    fontSize: 16,
+    fontWeight: "bold",
+    color: theme.palette.getContrastText(theme.palette.primary.main),
+  },
+  connectedStatus: {
+    color: theme.palette.type === 'dark' ? green[400] : green[600],
+  },
+  disconnectedStatus: {
+    color: theme.palette.type === 'dark' ? red[400] : red[600],
+  },
+  qrcodeStatus: {
+    color: theme.palette.type === 'dark' ? blue[400] : blue[600],
+  },
+  timeoutStatus: {
+    color: theme.palette.type === 'dark' ? orange[400] : orange[600],
+  },
+  openingStatus: {
+    color: theme.palette.type === 'dark' ? deepPurple[400] : deepPurple[600],
+  },
+  defaultBadge: {
+    backgroundColor: theme.palette.type === 'dark' ? green[800] : green[100],
+    color: theme.palette.type === 'dark' ? green[100] : green[800],
+    padding: "2px 8px",
+    borderRadius: 12,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    fontSize: 12,
+    fontWeight: 500,
+    marginLeft: theme.spacing(1),
+    '& .MuiSvgIcon-root': {
+      color: theme.palette.type === 'dark' ? green[300] : green[500],
+      fontSize: 16,
+    }
+  },
+  infoItem: {
+    display: "flex",
+    alignItems: "center",
+    marginBottom: theme.spacing(1.5),
+    "& svg": {
+      marginRight: theme.spacing(1.5),
+      color: theme.palette.text.secondary,
+    },
+  },
+  primaryButton: {
+    backgroundColor: theme.palette.primary.main,
+    color: theme.palette.primary.contrastText,
+    "&:hover": {
+      backgroundColor: theme.palette.primary.dark,
+    },
+  },
+  secondaryButton: {
+    backgroundColor: theme.palette.background.paper,
+    border: `1px solid ${theme.palette.divider}`,
+    color: theme.palette.text.secondary,
+    "&:hover": {
+      backgroundColor: theme.palette.action.hover,
+    },
+  },
+  dangerButton: {
+    backgroundColor: theme.palette.background.paper,
+    border: `1px solid ${theme.palette.error.main}`,
+    color: theme.palette.error.main,
+    "&:hover": {
+      backgroundColor: theme.palette.type === 'dark' ? theme.palette.error.dark : theme.palette.error.light,
+    },
+  },
+  headerButtons: {
+    display: "flex",
+    gap: theme.spacing(2),
+    alignItems: 'center',
+  },
+  loadingContainer: {
+    display: "flex",
     justifyContent: "center",
+    padding: theme.spacing(4),
   },
-  tooltip: {
-    backgroundColor: "#f5f5f9",
-    color: "rgba(0, 0, 0, 0.87)",
-    fontSize: theme.typography.pxToRem(14),
-    border: "1px solid #dadde9",
-    maxWidth: 450,
-  },
-  tooltipPopper: {
+  emptyState: {
+    padding: theme.spacing(4),
     textAlign: "center",
+    color: theme.palette.text.secondary,
   },
-  buttonProgress: {
-    color: green[500],
+  statusIcon: {
+    marginRight: theme.spacing(1.5),
+  },
+  progressBar: {
+    marginTop: theme.spacing(1.5),
+    borderRadius: 4,
+    height: 6,
+  },
+  connectionName: {
+    fontWeight: 600,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: 120,
+  },
+  toggleThemeButton: {
+    color: theme.palette.text.primary,
   },
 }));
 
-const CustomToolTip = ({ title, content, children }) => {
+const StatusIndicator = ({ status }) => {
   const classes = useStyles();
-
+  const theme = useTheme();
+  
+  const getStatusData = () => {
+    switch (status) {
+      case "CONNECTED":
+        return {
+          icon: <SignalCellular4Bar className={classes.statusIcon} />,
+          text: "Conectado",
+          class: classes.connectedStatus,
+          progress: 100,
+        };
+      case "DISCONNECTED":
+        return {
+          icon: <SignalCellularConnectedNoInternet0Bar className={classes.statusIcon} />,
+          text: "Desconectado",
+          class: classes.disconnectedStatus,
+          progress: 0,
+        };
+      case "qrcode":
+        return {
+          icon: <CropFree className={classes.statusIcon} />,
+          text: "QR Code",
+          class: classes.qrcodeStatus,
+          progress: 30,
+        };
+      case "TIMEOUT":
+      case "PAIRING":
+        return {
+          icon: <SignalCellularConnectedNoInternet2Bar className={classes.statusIcon} />,
+          text: "Timeout",
+          class: classes.timeoutStatus,
+          progress: 60,
+        };
+      case "OPENING":
+        return {
+          icon: <CircularProgress size={16} className={classes.statusIcon} />,
+          text: "Conectando",
+          class: classes.openingStatus,
+          progress: 45,
+        };
+      default:
+        return {
+          icon: <SignalCellularConnectedNoInternet0Bar className={classes.statusIcon} />,
+          text: status,
+          class: classes.disconnectedStatus,
+          progress: 0,
+        };
+    }
+  };
+  
+  const statusData = getStatusData();
+  
   return (
-    <Tooltip
-      arrow
-      classes={{
-        tooltip: classes.tooltip,
-        popper: classes.tooltipPopper,
-      }}
-      title={
-        <React.Fragment>
-          <Typography gutterBottom color="inherit">
-            {title}
-          </Typography>
-          {content && <Typography>{content}</Typography>}
-        </React.Fragment>
-      }
-    >
-      {children}
-    </Tooltip>
+    <Box display="flex" alignItems="center" mb={2}>
+      {React.cloneElement(statusData.icon, { 
+        style: { color: theme.palette[statusData.class.replace(classes.statusIcon, '').trim()] } 
+      })}
+      <Typography variant="body2" className={statusData.class}>
+        {statusData.text}
+      </Typography>
+      <Box flexGrow={1} ml={1.5}>
+        <LinearProgress 
+          variant="determinate" 
+          value={statusData.progress} 
+          className={classes.progressBar}
+          style={{ 
+            backgroundColor: theme.palette.divider,
+          }}
+          classes={{
+            bar: {
+              backgroundColor: theme.palette[statusData.class.replace(classes.statusIcon, '').trim()]
+            }
+          }}
+        />
+      </Box>
+    </Box>
   );
-};
-
-const IconChannel = (channel) => {
-  switch (channel) {
-    case "facebook":
-      return <Facebook />;
-    case "instagram":
-      return <Instagram />;
-    case "whatsapp":
-      return <WhatsApp />;
-    default:
-      return "error";
-  }
 };
 
 const Connections = () => {
   const classes = useStyles();
+  const theme = useTheme();
 
+  const { user } = useContext(AuthContext);
   const { whatsApps, loading } = useContext(WhatsAppsContext);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -133,54 +315,19 @@ const Connections = () => {
     confirmationModalInitialState
   );
 
-  const responseFacebook = (response) => {
-    if (response.status !== "unknown") {
-      const { accessToken, id } = response;
-
-      api
-        .post("/facebook", {
-          facebookUserId: id,
-          facebookUserToken: accessToken,
-        })
-        .then((response) => {
-          toast.success(i18n.t("connections.facebook.success"));
-        })
-        .catch((error) => {
-          toastError(error);
-        });
-    }
-  };
-
-  const responseInstagram = (response) => {
-    if (response.status !== "unknown") {
-      const { accessToken, id } = response;
-
-      api
-        .post("/facebook", {
-          addInstagram: true,
-          facebookUserId: id,
-          facebookUserToken: accessToken,
-        })
-        .then((response) => {
-          toast.success(i18n.t("connections.facebook.success"));
-        })
-        .catch((error) => {
-          toastError(error);
-        });
-    }
-  };
-
-  const handleStartWhatsAppSession = async (whatsAppId) => {
+  const handleStartWhatsAppSession = async whatsAppId => {
     try {
       await api.post(`/whatsappsession/${whatsAppId}`);
+      toast.info(i18n.t("connections.toasts.connecting"));
     } catch (err) {
       toastError(err);
     }
   };
 
-  const handleRequestNewQrCode = async (whatsAppId) => {
+  const handleRequestNewQrCode = async whatsAppId => {
     try {
       await api.put(`/whatsappsession/${whatsAppId}`);
+      toast.info(i18n.t("connections.toasts.requestingQr"));
     } catch (err) {
       toastError(err);
     }
@@ -196,7 +343,7 @@ const Connections = () => {
     setSelectedWhatsApp(null);
   }, [setSelectedWhatsApp, setWhatsAppModalOpen]);
 
-  const handleOpenQrModal = (whatsApp) => {
+  const handleOpenQrModal = whatsApp => {
     setSelectedWhatsApp(whatsApp);
     setQrModalOpen(true);
   };
@@ -206,7 +353,7 @@ const Connections = () => {
     setQrModalOpen(false);
   }, [setQrModalOpen, setSelectedWhatsApp]);
 
-  const handleEditWhatsApp = (whatsApp) => {
+  const handleEditWhatsApp = whatsApp => {
     setSelectedWhatsApp(whatsApp);
     setWhatsAppModalOpen(true);
   };
@@ -236,6 +383,7 @@ const Connections = () => {
     if (confirmModalInfo.action === "disconnect") {
       try {
         await api.delete(`/whatsappsession/${confirmModalInfo.whatsAppId}`);
+        toast.success(i18n.t("connections.toasts.disconnected"));
       } catch (err) {
         toastError(err);
       }
@@ -253,55 +401,74 @@ const Connections = () => {
     setConfirmModalInfo(confirmationModalInitialState);
   };
 
-  const renderActionButtons = (whatsApp) => {
+  const renderCardActions = whatsApp => {
     return (
       <>
         {whatsApp.status === "qrcode" && (
           <Button
             size="small"
             variant="contained"
-            color="primary"
+            className={classes.primaryButton}
+            startIcon={<CropFree />}
             onClick={() => handleOpenQrModal(whatsApp)}
+            fullWidth
           >
             {i18n.t("connections.buttons.qrcode")}
           </Button>
         )}
         {whatsApp.status === "DISCONNECTED" && (
-          <>
-            <Button
-              size="small"
-              variant="outlined"
-              color="primary"
-              onClick={() => handleStartWhatsAppSession(whatsApp.id)}
-            >
-              {i18n.t("connections.buttons.tryAgain")}
-            </Button>{" "}
-            <Button
-              size="small"
-              variant="outlined"
-              color="secondary"
-              onClick={() => handleRequestNewQrCode(whatsApp.id)}
-            >
-              {i18n.t("connections.buttons.newQr")}
-            </Button>
-          </>
+          <Grid container spacing={1}>
+            <Grid item xs={6}>
+              <Button
+                size="small"
+                variant="contained"
+                className={classes.secondaryButton}
+                startIcon={<Refresh />}
+                onClick={() => handleStartWhatsAppSession(whatsApp.id)}
+                fullWidth
+              >
+                {i18n.t("connections.buttons.tryAgain")}
+              </Button>
+            </Grid>
+            <Grid item xs={6}>
+              <Button
+                size="small"
+                variant="contained"
+                className={classes.primaryButton}
+                startIcon={<CropFree />}
+                onClick={() => handleRequestNewQrCode(whatsApp.id)}
+                fullWidth
+              >
+                {i18n.t("connections.buttons.newQr")}
+              </Button>
+            </Grid>
+          </Grid>
         )}
         {(whatsApp.status === "CONNECTED" ||
           whatsApp.status === "PAIRING" ||
           whatsApp.status === "TIMEOUT") && (
           <Button
             size="small"
-            variant="outlined"
-            color="secondary"
+            variant="contained"
+            className={classes.dangerButton}
+            startIcon={<SignalCellularConnectedNoInternet0Bar />}
             onClick={() => {
               handleOpenConfirmationModal("disconnect", whatsApp.id);
             }}
+            fullWidth
           >
             {i18n.t("connections.buttons.disconnect")}
           </Button>
         )}
         {whatsApp.status === "OPENING" && (
-          <Button size="small" variant="outlined" disabled color="default">
+          <Button 
+            size="small" 
+            variant="contained" 
+            disabled 
+            className={classes.secondaryButton}
+            startIcon={<CircularProgress size={14} />}
+            fullWidth
+          >
             {i18n.t("connections.buttons.connecting")}
           </Button>
         )}
@@ -309,43 +476,20 @@ const Connections = () => {
     );
   };
 
-  const renderStatusToolTips = (whatsApp) => {
-    return (
-      <div className={classes.customTableCell}>
-        {whatsApp.status === "DISCONNECTED" && (
-          <CustomToolTip
-            title={i18n.t("connections.toolTips.disconnected.title")}
-            content={i18n.t("connections.toolTips.disconnected.content")}
-          >
-            <SignalCellularConnectedNoInternet0Bar color="secondary" />
-          </CustomToolTip>
-        )}
-        {whatsApp.status === "OPENING" && (
-          <CircularProgress size={24} className={classes.buttonProgress} />
-        )}
-        {whatsApp.status === "qrcode" && (
-          <CustomToolTip
-            title={i18n.t("connections.toolTips.qrcode.title")}
-            content={i18n.t("connections.toolTips.qrcode.content")}
-          >
-            <CropFree />
-          </CustomToolTip>
-        )}
-        {whatsApp.status === "CONNECTED" && (
-          <CustomToolTip title={i18n.t("connections.toolTips.connected.title")}>
-            <SignalCellular4Bar style={{ color: green[500] }} />
-          </CustomToolTip>
-        )}
-        {(whatsApp.status === "TIMEOUT" || whatsApp.status === "PAIRING") && (
-          <CustomToolTip
-            title={i18n.t("connections.toolTips.timeout.title")}
-            content={i18n.t("connections.toolTips.timeout.content")}
-          >
-            <SignalCellularConnectedNoInternet2Bar color="secondary" />
-          </CustomToolTip>
-        )}
-      </div>
-    );
+  const restartWhatsapps = async () => {
+    try {
+      await api.post(`/whatsapp-restart/`);
+      toast.warn(i18n.t("Aguarde... reiniciando..."));
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  const formatConnectionName = (name) => {
+    if (name.length > 9) {
+      return `${name.substring(0, 9)}...`;
+    }
+    return name;
   };
 
   return (
@@ -371,154 +515,156 @@ const Connections = () => {
       <MainHeader>
         <Title>{i18n.t("connections.title")}</Title>
         <MainHeaderButtonsWrapper>
-          <PopupState variant="popover" popupId="demo-popup-menu">
-            {(popupState) => (
-              <React.Fragment>
+          <Can
+            role={user.profile}
+            perform="connections-page:addConnection"
+            yes={() => (
+              <div className={classes.headerButtons}>
                 <Button
                   variant="contained"
-                  color="primary"
-                  {...bindTrigger(popupState)}
+                  className={classes.primaryButton}
+                  startIcon={<AddCircleOutline />}
+                  onClick={handleOpenWhatsAppModal}
                 >
-                 Adicionar Conexão
+                  {i18n.t("connections.buttons.add")}
                 </Button>
-                <Menu {...bindMenu(popupState)}>
-                  <MenuItem
-                    onClick={() => {
-                      handleOpenWhatsAppModal();
-                      popupState.close();
-                    }}
-                  >
-                    <WhatsApp
-                      fontSize="small"
-                      style={{
-                        marginRight: "10px",
-                      }}
-                    />
-                    WhatsApp
-                  </MenuItem>
-                  <FacebookLogin
-                    appId={process.env.REACT_APP_FACEBOOK_APP_ID}
-                    autoLoad={false}
-                    fields="name,email,picture"
-                    version="13.0"
-                    scope="public_profile,pages_messaging,pages_show_list,pages_manage_metadata,pages_read_engagement"
-                    callback={responseFacebook}
-                    render={(renderProps) => (
-                      <MenuItem onClick={renderProps.onClick}>
-                        <Facebook
-                          fontSize="small"
-                          style={{
-                            marginRight: "10px",
-                          }}
-                        />
-                        Facebook
-                      </MenuItem>
-                    )}
-                  />
-
-                  <FacebookLogin
-                    appId={process.env.REACT_APP_FACEBOOK_APP_ID}
-                    autoLoad={false}
-                    fields="name,email,picture"
-                    version="13.0"
-                    scope="public_profile,instagram_basic,instagram_manage_messages,pages_messaging,pages_show_list,pages_manage_metadata,pages_read_engagement"
-                    callback={responseInstagram}
-                    render={(renderProps) => (
-                      <MenuItem onClick={renderProps.onClick}>
-                        <Instagram
-                          fontSize="small"
-                          style={{
-                            marginRight: "10px",
-                          }}
-                        />
-                        Instagram
-                      </MenuItem>
-                    )}
-                  />
-                </Menu>
-              </React.Fragment>
+                <Button
+                  variant="contained"
+                  className={classes.secondaryButton}
+                  startIcon={<SettingsBackupRestore />}
+                  onClick={restartWhatsapps}
+                >
+                  {i18n.t("connections.buttons.restart")}
+                </Button>
+                <IconButton
+                  className={classes.toggleThemeButton}
+                  onClick={() => theme.toggleTheme && theme.toggleTheme()}
+                  aria-label="toggle theme"
+                >
+                  {theme.palette.type === 'dark' ? <Brightness7 /> : <Brightness4 />}
+                </IconButton>
+              </div>
             )}
-          </PopupState>
+          />
         </MainHeaderButtonsWrapper>
       </MainHeader>
-      <Paper className={classes.mainPaper} variant="outlined">
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell align="center">
-                Channel
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.name")}
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.status")}
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.session")}
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.lastUpdate")}
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.default")}
-              </TableCell>
-              <TableCell align="center">
-                {i18n.t("connections.table.actions")}
-              </TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {loading ? (
-              <TableRowSkeleton />
-            ) : (
-              <>
-                {whatsApps?.length > 0 &&
-                  whatsApps.map((whatsApp) => (
-                    <TableRow key={whatsApp.id}>
-                      <TableCell align="center">
-                        {IconChannel(whatsApp.channel)}
-                      </TableCell>
-                      <TableCell align="center">{whatsApp.name}</TableCell>
-                      <TableCell align="center">
-                        {renderStatusToolTips(whatsApp)}
-                      </TableCell>
-                      <TableCell align="center">
-                        {renderActionButtons(whatsApp)}
-                      </TableCell>
-                      <TableCell align="center">
-                        {format(parseISO(whatsApp.updatedAt), "dd/MM/yy HH:mm")}
-                      </TableCell>
-                      <TableCell align="center">
+      
+      <Paper className={classes.root} elevation={0}>
+        {loading ? (
+          <div className={classes.loadingContainer}>
+            <CircularProgress color="primary" />
+          </div>
+        ) : (
+          <>
+            <Box mb={3}>
+              <Typography variant="h6" color="textPrimary">
+                {i18n.t("connections.subtitle")} · {whatsApps?.length || 0} conexões
+              </Typography>
+              <Divider />
+            </Box>
+            
+            {whatsApps?.length > 0 ? (
+              <Grid container spacing={3} className={classes.gridContainer}>
+                {whatsApps.map(whatsApp => (
+                  <Grid item xs={12} sm={6} md={4} lg={3} key={whatsApp.id}>
+                    <Card className={classes.connectionCard}>
+                      <Box className={classes.cardHeader}>
+                        <Box display="flex" alignItems="center" minWidth={0}>
+                          <Avatar className={classes.avatar}>
+                            {whatsApp.name.charAt(0).toUpperCase()}
+                          </Avatar>
+                          <Box ml={1.5} minWidth={0}>
+                            <Tooltip title={whatsApp.name} arrow>
+                              <Typography variant="subtitle1" className={classes.connectionName}>
+                                {formatConnectionName(whatsApp.name)}
+                              </Typography>
+                            </Tooltip>
+                            <Typography variant="caption" color="textSecondary" noWrap>
+                              ID: {whatsApp.id}
+                            </Typography>
+                          </Box>
+                        </Box>
                         {whatsApp.isDefault && (
-                          <div className={classes.customTableCell}>
-                            <CheckCircle style={{ color: green[500] }} />
-                          </div>
+                          <Chip
+                            label="Padrão"
+                            size="small"
+                            icon={<CheckCircle fontSize="small" />}
+                            className={classes.defaultBadge}
+                          />
                         )}
-                      </TableCell>
-                      <TableCell align="center">
-                        <IconButton
-                          size="small"
-                          onClick={() => handleEditWhatsApp(whatsApp)}
-                        >
-                          <Edit />
-                        </IconButton>
-
-                        <IconButton
-                          size="small"
-                          onClick={(e) => {
-                            handleOpenConfirmationModal("delete", whatsApp.id);
-                          }}
-                        >
-                          <DeleteOutline />
-                        </IconButton>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-              </>
+                      </Box>
+                      
+                      <CardContent className={classes.cardContent}>
+                        <StatusIndicator status={whatsApp.status} />
+                        
+                        <Box className={classes.infoItem}>
+                          <Phone fontSize="small" />
+                          <Typography variant="body2" noWrap>
+                            {whatsApp.number ? (
+                              <Tooltip title={whatsApp.number} arrow>
+                                <span>{formatSerializedId(whatsApp.number)}</span>
+                              </Tooltip>
+                            ) : (
+                              "Número não definido"
+                            )}
+                          </Typography>
+                        </Box>
+                        
+                        <Box className={classes.infoItem}>
+                          <Update fontSize="small" />
+                          <Typography variant="body2">
+                            {format(parseISO(whatsApp.updatedAt), "dd/MM/yyyy HH:mm")}
+                          </Typography>
+                        </Box>
+                      </CardContent>
+                      
+                      <CardActions className={classes.cardActions}>
+                        <Box width="100%">
+                          {renderCardActions(whatsApp)}
+                          
+                          <Can
+                            role={user.profile}
+                            perform="connections-page:editOrDeleteConnection"
+                            yes={() => (
+                              <Box mt={1} display="flex" justifyContent="space-between">
+                                <Button
+                                  size="small"
+                                  startIcon={<Edit />}
+                                  onClick={() => handleEditWhatsApp(whatsApp)}
+                                  color="primary"
+                                >
+                                  Editar
+                                </Button>
+                                <Button
+                                  size="small"
+                                  startIcon={<DeleteOutline />}
+                                  onClick={() => handleOpenConfirmationModal("delete", whatsApp.id)}
+                                  color="secondary"
+                                >
+                                  Excluir
+                                </Button>
+                              </Box>
+                            )}
+                          />
+                        </Box>
+                      </CardActions>
+                    </Card>
+                  </Grid>
+                ))}
+              </Grid>
+            ) : (
+              <Box className={classes.emptyState}>
+                <AccountCircle style={{ fontSize: 60, color: theme.palette.text.disabled }} />
+                <Typography variant="h6" gutterBottom>
+                  Nenhuma conexão encontrada
+                </Typography>
+                <Typography variant="body2" color="textSecondary">
+                  Clique no botão "Adicionar Conexão" para começar
+                </Typography>
+              </Box>
             )}
-          </TableBody>
-        </Table>
+          </>
+        )}
       </Paper>
     </MainContainer>
   );

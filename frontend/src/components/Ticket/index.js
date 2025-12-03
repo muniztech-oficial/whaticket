@@ -1,23 +1,24 @@
-import React, { useState, useEffect, useContext } from "react";
-import { useParams, useHistory } from "react-router-dom";
+import React, { useContext, useEffect, useState } from "react";
+import { useHistory, useParams } from "react-router-dom";
 
-import { toast } from "react-toastify";
 import clsx from "clsx";
+import { toast } from "react-toastify";
 
 import { Paper, makeStyles } from "@material-ui/core";
 
+import { AuthContext } from "../../context/Auth/AuthContext";
+import { ReplyMessageProvider } from "../../context/ReplyingMessage/ReplyingMessageContext";
+import { SocketContext } from "../../context/Socket/SocketContext";
+import toastError from "../../errors/toastError";
+import api from "../../services/api";
 import ContactDrawer from "../ContactDrawer";
 import MessageInput from "../MessageInputCustom/";
+import MessagesList from "../MessagesList";
+import { TagsContainer } from "../TagsContainer";
+import TicketActionButtons from "../TicketActionButtonsCustom";
 import TicketHeader from "../TicketHeader";
 import TicketInfo from "../TicketInfo";
-import TicketActionButtons from "../TicketActionButtonsCustom";
-import MessagesList from "../MessagesList";
-import api from "../../services/api";
-import { ReplyMessageProvider } from "../../context/ReplyingMessage/ReplyingMessageContext";
-import toastError from "../../errors/toastError";
-import { AuthContext } from "../../context/Auth/AuthContext";
-import { TagsContainer } from "../TagsContainer";
-import { socketConnection } from "../../services/socket";
+import MessageSearch from "../MessageSearch";
 
 const drawerWidth = 320;
 
@@ -61,27 +62,32 @@ const Ticket = () => {
   const history = useHistory();
   const classes = useStyles();
 
-  // const { user } = useContext(AuthContext);
+  const { user } = useContext(AuthContext);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [contact, setContact] = useState({});
   const [ticket, setTicket] = useState({});
-  const [tags, setTags] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [messages, setMessages] = useState([]);
+
+  const socketManager = useContext(SocketContext);
 
   useEffect(() => {
     setLoading(true);
     const delayDebounceFn = setTimeout(() => {
       const fetchTicket = async () => {
         try {
+          const { data } = await api.get("/tickets/u/" + ticketId);
+          const { queueId } = data;
+          const { queues, profile } = user;
 
-          const ticketIdNew = ticketId ? ticketId : ticket.id;
-
-          if(!ticketIdNew) return;
-
-          const { data } = await api.get("/tickets/u/" + ticketIdNew);
-
-    
+          const queueAllowed = queues.find((q) => q.id === queueId);
+          if (queueAllowed === undefined && profile !== "admin") {
+            toast.error("Acesso não permitido");
+            history.push("/tickets");
+            return;
+          }
 
           setContact(data.contact);
           setTicket(data);
@@ -94,21 +100,21 @@ const Ticket = () => {
       fetchTicket();
     }, 500);
     return () => clearTimeout(delayDebounceFn);
-  }, [ticketId, history]);
+  }, [ticketId, user, history]);
 
   useEffect(() => {
     const companyId = localStorage.getItem("companyId");
-    const socket = socketConnection({ companyId });
+    const socket = socketManager.getSocket(companyId);
 
-    socket.on("connect", () => socket.emit("joinChatBox", `${ticket.id}`));
+    socket.on("ready", () => socket.emit("joinChatBox", `${ticket.id}`));
 
     socket.on(`company-${companyId}-ticket`, (data) => {
-      if (data.action === "update") {
+      if (data.action === "update" && data.ticket.id === ticket.id) {
         setTicket(data.ticket);
       }
 
-      if (data.action === "delete") {
-        toast.success("Ticket deleted sucessfully.");
+      if (data.action === "delete" && data.ticketId === ticket.id) {
+        // toast.success("Ticket deleted sucessfully.");
         history.push("/tickets");
       }
     });
@@ -127,7 +133,7 @@ const Ticket = () => {
     return () => {
       socket.disconnect();
     };
-  }, [ticketId, ticket, history]);
+  }, [ticketId, ticket, history, socketManager]);
 
   const handleDrawerOpen = () => {
     setDrawerOpen(true);
@@ -135,6 +141,27 @@ const Ticket = () => {
 
   const handleDrawerClose = () => {
     setDrawerOpen(false);
+  };
+
+  const handleSearchToggle = () => {
+    setSearchOpen(!searchOpen);
+  };
+
+  const handleMessageFound = (message) => {
+    // Scroll to the found message
+    const messageElement = document.getElementById(`message-${message.id}`);
+    if (messageElement) {
+      messageElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      // Highlight the message temporarily
+      messageElement.classList.add('highlighted-message');
+      setTimeout(() => {
+        messageElement.classList.remove('highlighted-message');
+      }, 3000);
+    }
+  };
+
+  const handleNavigateResult = (message, index) => {
+    handleMessageFound(message);
   };
 
   const renderTicketInfo = () => {
@@ -156,14 +183,13 @@ const Ticket = () => {
           ticket={ticket}
           ticketId={ticket.id}
           isGroup={ticket.isGroup}
+          onMessagesLoad={setMessages}
         ></MessagesList>
         <MessageInput ticketId={ticket.id} ticketStatus={ticket.status} />
       </>
     );
   };
-  const handleTicketUpdateTags = (tagsValue) => {
-    setTags(tagsValue)
-  }
+
   return (
     <div className={classes.root} id="drawer-container">
       <Paper
@@ -175,11 +201,18 @@ const Ticket = () => {
       >
         <TicketHeader loading={loading}>
           {renderTicketInfo()}
-          <TicketActionButtons ticket={ticket}  onTicketUpdate={handleTicketUpdateTags}/>
+          <TicketActionButtons ticket={ticket} onSearchToggle={handleSearchToggle} />
         </TicketHeader>
         <Paper>
-          <TagsContainer ticket={ticket} dataTags={tags} />
+          <TagsContainer ticket={ticket} />
         </Paper>
+        <MessageSearch
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          messages={messages}
+          onMessageFound={handleMessageFound}
+          onNavigateResult={handleNavigateResult}
+        />
         <ReplyMessageProvider>{renderMessagesList()}</ReplyMessageProvider>
       </Paper>
       <ContactDrawer

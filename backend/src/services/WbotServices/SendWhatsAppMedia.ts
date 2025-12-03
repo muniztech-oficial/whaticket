@@ -1,27 +1,36 @@
-import { WAMessage, AnyMessageContent } from "@whiskeysockets/baileys";
+import { WAMessage, AnyMessageContent } from "baileys";
 import * as Sentry from "@sentry/node";
 import fs from "fs";
 import { exec } from "child_process";
 import path from "path";
-import ffmpegPath from "@ffmpeg-installer/ffmpeg";
+import ffmpeg from "fluent-ffmpeg";
 import AppError from "../../errors/AppError";
 import GetTicketWbot from "../../helpers/GetTicketWbot";
 import Ticket from "../../models/Ticket";
 import mime from "mime-types";
 
+import ffmpegPath from "ffmpeg-static";
+import formatBody from "../../helpers/Mustache";
+import { buildContactAddress } from "../../utils/global";
+
 interface Request {
   media: Express.Multer.File;
   ticket: Ticket;
+  companyId?: number;
   body?: string;
+  isForwarded?: boolean;  
 }
+
+
+ffmpeg.setFfmpegPath(ffmpegPath);
 
 const publicFolder = path.resolve(__dirname, "..", "..", "..", "public");
 
-const processAudio = async (audio: string): Promise<string> => {
-  const outputAudio = `${publicFolder}/${new Date().getTime()}.mp3`;
+const processAudio = async (audio: string, companyId: string): Promise<string> => {
+  const outputAudio = `${publicFolder}/company${companyId}/${new Date().getTime()}.ogg`;
   return new Promise((resolve, reject) => {
     exec(
-      `${ffmpegPath.path} -i ${audio} -vn -ab 128k -ar 44100 -f ipod ${outputAudio} -y`,
+      `${ffmpegPath} -i ${audio} -vn -c:a libopus -b:a 128k ${outputAudio} -y`,
       (error, _stdout, _stderr) => {
         if (error) reject(error);
         fs.unlinkSync(audio);
@@ -31,11 +40,11 @@ const processAudio = async (audio: string): Promise<string> => {
   });
 };
 
-const processAudioFile = async (audio: string): Promise<string> => {
-  const outputAudio = `${publicFolder}/${new Date().getTime()}.mp3`;
+const processAudioFile = async (audio: string, companyId: string): Promise<string> => {
+  const outputAudio = `${publicFolder}/company${companyId}/${new Date().getTime()}.mp3`;
   return new Promise((resolve, reject) => {
     exec(
-      `${ffmpegPath.path} -i ${audio} -vn -ar 44100 -ac 2 -b:a 192k ${outputAudio}`,
+      `${ffmpegPath} -i ${audio} -vn -ar 44100 -ac 2 -b:a 192k ${outputAudio}`,
       (error, _stdout, _stderr) => {
         if (error) reject(error);
         fs.unlinkSync(audio);
@@ -47,7 +56,9 @@ const processAudioFile = async (audio: string): Promise<string> => {
 
 export const getMessageOptions = async (
   fileName: string,
-  pathMedia: string
+  pathMedia: string,
+  companyId?: string,
+  body: string = " "
 ): Promise<any> => {
   const mimeType = mime.lookup(pathMedia);
   const typeMessage = mimeType.split("/")[0];
@@ -61,18 +72,17 @@ export const getMessageOptions = async (
     if (typeMessage === "video") {
       options = {
         video: fs.readFileSync(pathMedia),
-        // caption: fileName,
+        caption: body ? body : null,
         fileName: fileName
-        // gifPlayback: true
       };
     } else if (typeMessage === "audio") {
-      const typeAudio = fileName.includes("audio-record-site");
-      const convert = await processAudio(pathMedia);
+      const typeAudio = true;
+      const convert = await processAudio(pathMedia, companyId);
       if (typeAudio) {
         options = {
           audio: fs.readFileSync(convert),
-          mimetype: typeAudio ? "audio/mp4" : mimeType,
-          ptt: true
+          mimetype: "audio/ogg; codecs=opus",
+          ptt: true,
         };
       } else {
         options = {
@@ -81,24 +91,24 @@ export const getMessageOptions = async (
           ptt: true
         };
       }
-    } else if (typeMessage === "document") {
+    } else if (typeMessage === "document" || fileName.endsWith('.psd')) {
       options = {
         document: fs.readFileSync(pathMedia),
-        caption: fileName,
+        caption: body ? body : null,
         fileName: fileName,
         mimetype: mimeType
       };
     } else if (typeMessage === "application") {
       options = {
         document: fs.readFileSync(pathMedia),
-        caption: fileName,
+        caption: body ? body : null,
         fileName: fileName,
         mimetype: mimeType
       };
     } else {
       options = {
         image: fs.readFileSync(pathMedia),
-        caption: fileName
+        caption: body ? body : null,
       };
     }
 
@@ -113,67 +123,107 @@ export const getMessageOptions = async (
 const SendWhatsAppMedia = async ({
   media,
   ticket,
-  body
+  body,
+  isForwarded = false
 }: Request): Promise<WAMessage> => {
   try {
     const wbot = await GetTicketWbot(ticket);
+    const companyId = ticket.companyId.toString();
 
     const pathMedia = media.path;
-    const typeMessage = media.mimetype.split("/")[0];
+    const mimeType = media.mimetype;
+    const typeMessage = mimeType.split("/")[0];
+    const fileName = media.originalname.replace('/', '-');
     let options: AnyMessageContent;
+    const bodyMessage = formatBody(body, ticket.contact);
 
-    if (typeMessage === "video") {
+    // Lista de tipos MIME de vídeo comuns
+    const videoMimeTypes = [
+      'video/mp4',
+      'video/3gpp',
+      'video/quicktime',
+      'video/x-msvideo',
+      'video/x-ms-wmv',
+      'video/x-matroska',
+      'video/webm',
+      'video/ogg'
+    ];
+
+    // Lista de extensões que devem ser tratadas como documento
+    const documentExtensions = ['.psd', '.ai', '.eps', '.indd', '.xd', '.sketch'];
+
+    // Verifica se é um arquivo PSD ou similar (deve ser tratado como documento)
+    const shouldBeDocument = documentExtensions.some(ext => fileName.toLowerCase().endsWith(ext));
+
+    if (shouldBeDocument) {
+      options = {
+        document: fs.readFileSync(pathMedia),
+        caption: bodyMessage || null,
+        fileName: fileName,
+        mimetype: mimeType
+      };
+    }
+    // Verifica se é um vídeo (incluindo vários formatos)
+    else if (typeMessage === "video" || videoMimeTypes.includes(mimeType)) {
       options = {
         video: fs.readFileSync(pathMedia),
-        caption: body,
-        fileName: media.originalname
-        // gifPlayback: true
+        caption: bodyMessage || null,
+        fileName: fileName,
+        mimetype: mimeType
       };
     } else if (typeMessage === "audio") {
-      const typeAudio = media.originalname.includes("audio-record-site");
-      if (typeAudio) {
-        const convert = await processAudio(media.path);
+      // Verifica se o arquivo já é OGG
+      if (mimeType === "audio/ogg") {
         options = {
-          audio: fs.readFileSync(convert),
-          mimetype: typeAudio ? "audio/mp4" : media.mimetype,
+          audio: fs.readFileSync(pathMedia),
+          mimetype: "audio/ogg; codecs=opus",
           ptt: true
         };
       } else {
-        const convert = await processAudioFile(media.path);
+        // Converte para OGG se não for
+        const convert = await processAudio(pathMedia, companyId);
         options = {
           audio: fs.readFileSync(convert),
-          mimetype: typeAudio ? "audio/mp4" : media.mimetype
+          mimetype: "audio/ogg; codecs=opus",
+          ptt: true
         };
       }
-    } else if (typeMessage === "document" || typeMessage === "text") {
+    } else if (typeMessage === "document" || mimeType === "application/pdf") {
       options = {
         document: fs.readFileSync(pathMedia),
-        caption: body,
-        fileName: media.originalname,
-        mimetype: media.mimetype
+        caption: bodyMessage || null,
+        fileName: fileName,
+        mimetype: mimeType
       };
-     } else if (typeMessage === "application") {
-      options = {
-        document: fs.readFileSync(pathMedia),
-        caption: body,
-        fileName: media.originalname,
-        mimetype: media.mimetype
-      };
-    } else {
+    } else if (typeMessage === "image") {
       options = {
         image: fs.readFileSync(pathMedia),
-        caption: body
+        caption: bodyMessage || null
+      };
+    } else {
+      // Caso o tipo de mídia não seja reconhecido, trata como documento
+      options = {
+        document: fs.readFileSync(pathMedia),
+        caption: bodyMessage || null,
+        fileName: fileName,
+        mimetype: mimeType
       };
     }
 
-    const sentMessage = await wbot.sendMessage(
-      `${ticket.contact.number}@${ticket.isGroup ? "g.us" : "s.whatsapp.net"}`,
-      {
-        ...options
+    const content = {
+      ...(options as AnyMessageContent),
+      contextInfo: {
+        forwardingScore: isForwarded ? 2 : 0,
+        isForwarded: isForwarded ? true : false
       }
+    } as AnyMessageContent;
+
+    const sentMessage = await wbot.sendMessage(
+      buildContactAddress(ticket.contact, ticket.isGroup),
+      content
     );
 
-    await ticket.update({ lastMessage: media.filename });
+    await ticket.update({ lastMessage: bodyMessage || "📎 Mídia" });
 
     return sentMessage;
   } catch (err) {

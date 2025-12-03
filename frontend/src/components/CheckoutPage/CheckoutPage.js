@@ -25,6 +25,7 @@ import checkoutFormModel from "./FormModel/checkoutFormModel";
 import formInitialValues from "./FormModel/formInitialValues";
 
 import useStyles from "./styles";
+import Invoices from "../../pages/Financeiro";
 
 
 export default function CheckoutPage(props) {
@@ -36,7 +37,7 @@ export default function CheckoutPage(props) {
   const classes = useStyles();
   const [activeStep, setActiveStep] = useState(1);
   const [datePayment, setDatePayment] = useState(null);
-  const [invoiceId, ] = useState(props.Invoice.id);
+  const [invoiceId, setinvoiceId] = useState(props.Invoice.id);
   const currentValidationSchema = validationSchema[activeStep];
   const isLastStep = activeStep === steps.length - 1;
   const { user } = useContext(AuthContext);
@@ -53,6 +54,7 @@ function _renderStepContent(step, setFieldValue, setActiveStep, values ) {
       setActiveStep={setActiveStep} 
       activeStep={step} 
       invoiceId={invoiceId}
+      companyId={user?.companyId}
       values={values}
       />;
     case 2:
@@ -82,17 +84,16 @@ function _renderStepContent(step, setFieldValue, setActiveStep, values ) {
         price: plan.price,
         users: plan.users,
         connections: plan.connections,
-        invoiceId: invoiceId
+        invoiceId: invoiceId,
+        email: user?.email || ""
       }
 
       const { data } = await api.post("/subscription", newValues);
       setDatePayment(data)
-      actions.setSubmitting(true);
+      actions.setSubmitting(false);
       setActiveStep(activeStep + 1);
       toast.success("Assinatura realizada com sucesso!, aguardando a realização do pagamento");
     } catch (err) {
-      actions.setSubmitting(false);
-     
       toastError(err);
     }
   }
@@ -125,7 +126,7 @@ function _renderStepContent(step, setFieldValue, setActiveStep, values ) {
       </Stepper>
       <React.Fragment>
         {activeStep === steps.length ? (
-          <CheckoutSuccess pix={datePayment} />
+          <CheckoutSuccess pix={datePayment} userEmail={user?.email} />
         ) : (
           <Formik
             initialValues={{
